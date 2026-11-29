@@ -12,6 +12,7 @@ spec:
       labels:
         app: db-migrate
     spec:
+      serviceAccountName: db-migrate
       restartPolicy: Never
       containers:
       - name: migrate

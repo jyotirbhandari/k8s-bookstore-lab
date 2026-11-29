@@ -26,6 +26,7 @@ A hands-on learning repo. It deploys a small **Bookstore** app (nginx + Node.js 
 15. [Teardown](#15-teardown)
 16. [Local cluster: Colima + kind + Calico](#16-local-cluster-colima--kind--calico)
 17. [Secrets from Vault (local): Vault CE + External Secrets](#17-secrets-from-vault-local-vault-ce--external-secrets)
+18. [ServiceAccounts: one identity per component](#18-serviceaccounts-one-identity-per-component)
 
 ---
 
@@ -102,6 +103,7 @@ k8s-bookstore-lab/
 └── deploy/                      KUBERNETES YAML (how it runs)
     ├── base/                    THE SAME ON EVERY CLUSTER ("main recipe"). Never applied directly.
     │   ├── kustomization.yaml   lists: postgres, mongo, api, nginx, backup, policies (NOT migrate)
+    │   │                        every component folder also has serviceaccount.yaml (own identity, no API token)
     │   ├── postgres/            secret(.example).yaml, service.yaml (headless), statefulset.yaml
     │   ├── mongo/               secret(.example).yaml, service.yaml (headless), statefulset.yaml
     │   ├── migrate/             job.yaml (run separately, at the right moment)
@@ -504,6 +506,8 @@ Real problems we hit while building this, and how we found them.
 | A script never ends / repeats itself | The "run it" line was pasted **into** the script (it called itself) | `tail` the file | Keep terminal commands out of script files |
 | `secret/` missing in a real Vault | Only **dev mode** mounts KV at `secret/` automatically | `vault secrets list` | `vault secrets enable -path=secret kv-v2` |
 | Pod `CreateContainerConfigError` | The Secret referenced by `secretKeyRef` doesn't exist (e.g. between deleting the manual Secret and ESO creating it) | `kubectl describe pod` → Events | Create the Secret / wait for ESO; the kubelet retries by itself |
+| `kubectl kustomize` renders fine but `apply` fails (`apiVersion not set`, a boolean like `fals`) | Kustomize only rearranges YAML; it does **not** validate against Kubernetes rules | `kubectl apply -k … --dry-run=server` | Always dry-run against the API server before applying |
+| Re-applying the migration Job: `field is immutable` | A Job's pod template can't change after creation | Dry-run error | `kubectl delete job db-migrate` → apply again (migrations are idempotent → "skip") |
 | kind nodes `NotReady`, CoreDNS `Pending` | No CNI yet (`disableDefaultCNI: true`) | `kubectl describe node` → `cni plugin not initialized` | Expected until Calico is running |
 | `docker.io` pull fails with `toomanyrequests` | Docker Hub anonymous rate limit | Events | Use `mirror.gcr.io/library/<image>` |
 
@@ -577,7 +581,7 @@ Real problems we hit while building this, and how we found them.
 - [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel migration)
 - [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
-- [ ] Dedicated ServiceAccount per component (needed for Istio identities) + `automountServiceAccountToken: false`
+- [x] Dedicated ServiceAccount per component (`api`, `nginx`, `postgres`, `mongo`, `db-migrate`, `pg-backup`) + `automountServiceAccountToken: false`
 - [ ] Argo CD (GitOps)
 
 ---
@@ -846,3 +850,37 @@ The app YAML didn't change: the **Secret name is the contract**. Delete an ESO-o
 | Rotate a password | `vault kv put` new version → `kubectl annotate externalsecret postgres-credentials force-sync=$(date +%s) --overwrite -n bookstore` (or wait ≤1h) → restart the pods (env vars only load at start). ⚠️ The **database's** password must be changed too (e.g. `ALTER USER`); Mongo's `MONGO_INITDB_*` only apply to an **empty** data dir |
 | Rebuild order on a new cluster | platform (Calico, metrics-server, Traefik, **Vault → init/unseal → configure.sh → load secrets**, **ESO → ClusterSecretStore**) → `apply -k deploy/overlays/local` → migrate. Applying the overlay before ESO exists → `no matches for kind "ExternalSecret"` |
 | Where the keys are | `~/k8s-bookstore-lab-backups/vault-init.json` (unseal key + root token), outside the repo, `chmod 600` |
+
+---
+
+## 18. ServiceAccounts: one identity per component
+
+Every pod runs as a **ServiceAccount** (its badge). Before this step all pods used the namespace's `default`; now each component has its own:
+
+| ServiceAccount | Pods |
+|---|---|
+| `api` | api Deployment |
+| `nginx` | nginx Deployment |
+| `postgres` / `mongo` | the StatefulSets |
+| `db-migrate` | migration Job |
+| `pg-backup` | backup CronJob **and** `restore-job.yaml` (the restore Job needs `backup/` applied first, or `serviceaccount "pg-backup" not found`) |
+
+```yaml
+# deploy/base/<component>/serviceaccount.yaml          # + listed in that folder's kustomization.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+automountServiceAccountToken: false    # no Kubernetes API token inside the container
+# Deployment/StatefulSet/Job: spec.template.spec.serviceAccountName: api
+# CronJob:                    spec.jobTemplate.spec.template.spec.serviceAccountName
+```
+```bash
+kubectl apply -k deploy/overlays/local --dry-run=server && kubectl apply -k deploy/overlays/local
+kubectl get pods -n bookstore -o custom-columns=NAME:.metadata.name,SA:.spec.serviceAccountName
+kubectl exec -n bookstore deploy/api -- ls /var/run/secrets/kubernetes.io/serviceaccount   # No such file = hardened
+```
+- Changing `serviceAccountName` changes the **pod template** → pods are replaced (rolling update; StatefulSet pods restart one by one). A running pod's SA can't be changed.
+- **Credentials still work:** the **kubelet** fills env vars from Secrets for any SA (same namespace only). App SAs never talk to Vault; only ESO's SA does.
+- **What the SAs give:** today, no token in containers and per-component RBAC/audit. With **Istio**, the SA becomes the workload identity: `spiffe://cluster.local/ns/bookstore/sa/api` in mTLS certificates, used by AuthorizationPolicy (`only sa/nginx may call api`). NetworkPolicies still match **labels**.
+- **The common pattern:** SA token → trusted authority checks it with the API server (TokenReview) → issues something. ESO → Vault → Vault token; Istio sidecar → istiod → certificate; EKS pod → AWS STS (IRSA) → temporary credentials.

@@ -3,3 +3,4 @@ kind: Kustomization
 resources:
 - pvc.yaml
 - cronjob.yaml
+- serviceaccount.yaml

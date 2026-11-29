@@ -18,6 +18,7 @@ spec:
           labels:
             app: pg-backup
         spec:
+          serviceAccountName: pg-backup
           restartPolicy: Never
           containers:
           - name: pg-dump

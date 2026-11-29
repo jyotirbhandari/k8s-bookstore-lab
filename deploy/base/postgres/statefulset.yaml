@@ -15,6 +15,7 @@ spec:
       labels:
         app: postgres
     spec:
+      serviceAccountName: postgres
       containers:
       - name: postgres
         image: quay.io/sclorg/postgresql-16-c9s

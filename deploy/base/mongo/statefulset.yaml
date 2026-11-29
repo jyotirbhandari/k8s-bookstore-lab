@@ -15,6 +15,7 @@ spec:
       labels:
         app: mongo
     spec:
+      serviceAccountName: mongo
       containers:
       - name: mongo
         image: docker.io/library/mongo:7.0

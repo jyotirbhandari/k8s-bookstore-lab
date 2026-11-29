@@ -5,3 +5,4 @@ resources:
 - deployment.yaml
 - configmap-content.yaml
 - configmap-proxy.yaml
+- serviceaccount.yaml

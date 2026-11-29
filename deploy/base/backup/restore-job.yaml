@@ -12,6 +12,7 @@ spec:
       labels:
         app: pg-restore
     spec:
+      serviceAccountName: pg-backup
       restartPolicy: Never
       containers:
       - name: psql

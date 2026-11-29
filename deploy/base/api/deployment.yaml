@@ -13,6 +13,7 @@ spec:
       labels:
         app: api
     spec:
+      serviceAccountName: api
       containers:
       - name: api
         image: ghcr.io/jyotirbhandari/bookstore-api:sha-4b616d7
