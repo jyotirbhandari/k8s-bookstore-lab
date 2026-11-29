@@ -526,6 +526,10 @@ Real problems we hit while building this, and how we found them.
 | `istio/gateway` chart: no hostPort option, Service `LoadBalancer` stays `<pending>` on kind | kind has no load balancer; the chart targets clouds | `helm show values … \| grep -i hostport` (empty) | Manual gateway YAML with hostPort (`platform/istio/ingress-gateway/`) |
 | After `PeerAuthentication STRICT`: home page 200 but `/api/books` **503**; nginx sidecar log: `UC … PassthroughCluster … allow_any` | nginx sent `Host: bookstore.localhost` to the api. Envoy's outbound routing matches on Host, found no mesh service, used **PassthroughCluster** (plain text, no mTLS) → the STRICT api sidecar reset it. PERMISSIVE had hidden this | `kubectl logs <nginx-pod> -c istio-proxy \| grep api/books` | Remove `proxy_set_header Host $host;` (nginx then sends `Host: api:8080`); keep the original host in `X-Forwarded-Host` |
 | A pod copying another app's label (`app: nginx`) | NetworkPolicy lets it in; it is listed in the Service's EndpointSlices (with `ports: null` if it lacks the named port → no traffic); `kubectl logs deploy/nginx` may pick it | `kubectl get endpointslices …`; "Found 2 pods" | Identity, not labels: STRICT mTLS + AuthorizationPolicy by ServiceAccount |
+| Prometheus targets for `bookstore` pods DOWN (`context deadline exceeded`) | `default-deny-ingress` blocks Prometheus (istio-system) → sidecar agent :15020 (AuthorizationPolicy does NOT apply to 15020) | Prometheus UI → Status → Targets | NetworkPolicy `allow-prometheus-scrape` (from istio-system, port 15020) in `overlays/local-istio` |
+| Kiali `KIA0106 Service Account not found for this principal` on postgres/mongo AuthorizationPolicies | Kiali only knows SAs of workloads it sees running; `db-migrate`/`pg-backup` are Job-only SAs | `kubectl get sa db-migrate pg-backup -n bookstore`; `istioctl analyze` shows no issue | False positive; keep the principals (removing them breaks migrations/backups). Proof: `kubectl create job pg-backup-manual --from=cronjob/pg-backup` completes |
+| `istioctl analyze`: `IST0118` port name doesn't follow Istio convention | Istio picks the protocol from the port name prefix or `appProtocol`; otherwise it sniffs | `istioctl analyze -n bookstore` | `appProtocol: tcp` on the postgres/mongo Service ports |
+| `IST0103` pod missing the Istio proxy | Pod created before injection was enabled (e.g. old Completed Job pods) | `istioctl analyze` | Delete / recreate the pod |
 | kind nodes `NotReady`, CoreDNS `Pending` | No CNI yet (`disableDefaultCNI: true`) | `kubectl describe node` → `cni plugin not initialized` | Expected until Calico is running |
 | `docker.io` pull fails with `toomanyrequests` | Docker Hub anonymous rate limit | Events | Use `mirror.gcr.io/library/<image>` |
 
@@ -1041,3 +1045,18 @@ Test (`tests/impostors.yaml`: two sidecar pods labelled `app: nginx`):
 | AuthorizationPolicy TCP | connection closed right after connect |
 
 **Chain of trust:** NetworkPolicy trusts labels (anyone can set) → Istio trusts ServiceAccounts (only pod creators choose) → **RBAC** decides who may create pods. Knowing an SA name is not enough; using it needs `create pods` (or `serviceaccounts/token`) in that namespace. Close the gap with RBAC, GitOps and an admission policy (planned).
+
+### 19.7 Observability: Prometheus + Kiali (Istio 1.32 sample addons)
+```bash
+# Files pinned in the repo (demo setup: one pod, emptyDir, 15d retention, Kiali anonymous login)
+curl -sfL https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/prometheus.yaml -o platform/istio/addons/prometheus.yaml
+curl -sfL https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/kiali.yaml      -o platform/istio/addons/kiali.yaml
+kubectl apply -f platform/istio/addons/prometheus.yaml -f platform/istio/addons/kiali.yaml
+kubectl port-forward -n istio-system svc/prometheus 9090:9090     # http://localhost:9090/targets
+kubectl port-forward -n istio-system svc/kiali 20001:20001        # http://localhost:20001
+```
+- Prometheus **pulls** (scrapes) every 15s. Sidecars expose `istio_requests_total`, `istio_request_duration_milliseconds` on **:15020** (`/stats/prometheus`), found via pod annotations.
+- `bookstore` needs `allow-prometheus-scrape` (NetworkPolicy, istio-system → 15020). Port 15020 bypasses Envoy, so mTLS/AuthorizationPolicy don't apply.
+- Kiali reads Prometheus + the Kubernetes API (no policy needed). No Prometheus → empty graph.
+- Request count (like ALB `RequestCount` in CloudWatch): `sum(increase(istio_requests_total{destination_workload="nginx"}[1d]))`.
+- **Lab vs production:** one Prometheus pod with emptyDir and 15d retention. Production: kube-prometheus-stack, 2 replicas, PVC, long-term store (Thanos / Mimir / VictoriaMetrics / Amazon Managed Prometheus) via sidecar or remote_write, Alertmanager + Watchdog alert.

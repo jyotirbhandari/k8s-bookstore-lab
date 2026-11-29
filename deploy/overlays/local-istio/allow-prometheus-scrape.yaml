@@ -1,0 +1,17 @@
+# Prometheus (istio-system) may scrape the sidecar agents' metrics port on every bookstore pod
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+spec:
+  podSelector: {}                 # all pods in the namespace
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: istio-system
+    ports:
+    - protocol: TCP
+      port: 15020                 # istio-agent: merged Envoy + app metrics (/stats/prometheus)

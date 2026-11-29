@@ -5,6 +5,7 @@ resources:
 - ../local
 - gateway.yaml
 - virtualservice.yaml
+- allow-prometheus-scrape.yaml
 - peerauthentication.yaml
 - authorizationpolicy-allow-nothing.yaml
 - authorizationpolicy-nginx.yaml
