@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-v2                                  # ←
+  labels:
+    app: api
+    version: v2                                 # ←
+spec:
+  replicas: 1                                   # ← fixed (the HPA only scales "api" = v1)
+  selector:
+    matchLabels:
+      app: api
+      version: v2                               # ←
+  template:
+    metadata:
+      labels:
+        app: api
+        version: v2                             # ←
+    spec:
+      serviceAccountName: api                   # same identity as v1 → AuthorizationPolicies allow it
+      containers:
+      - name: api
+        image: ghcr.io/jyotirbhandari/bookstore-api:sha-b41a021   # ← full tag: the "images:" fix in ../local does NOT reach files in this overlay
+        ports:
+        - name: http
+          containerPort: 8080
+        env:
+        - name: APP_VERSION                     # ←
+          value: v2
+        - name: PGHOST
+          value: postgres
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: POSTGRESQL_USER
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: POSTGRESQL_PASSWORD
+        - name: PGDATABASE
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: POSTGRESQL_DATABASE
+        - name: MONGO_HOST
+          value: mongo
+        - name: MONGO_USER
+          valueFrom:
+            secretKeyRef:
+              name: mongo-credentials
+              key: MONGO_INITDB_ROOT_USERNAME
+        - name: MONGO_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mongo-credentials
+              key: MONGO_INITDB_ROOT_PASSWORD
+        - name: MONGO_DB
+          value: bookstore
+        readinessProbe:
+          httpGet:
+            path: /api/readyz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /api/healthz
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 300m
+            memory: 256Mi

@@ -607,6 +607,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 2e security: STRICT mTLS (nginx Host-header fix) + AuthorizationPolicy by ServiceAccount (allow-nothing baseline, L7 rule on api)
   - [x] 2f observability: Prometheus, Kiali, Grafana (tracing later: needs header propagation in the API)
   - [ ] Later: admission policy (ValidatingAdmissionPolicy) "app ServiceAccounts only via Deployment/StatefulSet/Job" + RBAC/GitOps (Stage 2.5)
+  - [x] 2g-1..3 v2 + DestinationRule, canary weights, blue-green + header routing
   - [ ] 2g canary + blue-green **by hand** (VirtualService/DestinationRule weights, v2 image / APP_VERSION) + fault injection
 - [ ] Stage 2.5: **GitOps + progressive delivery**
   - [ ] Argo CD: platform/ + overlays from Git (app-of-apps)
@@ -1064,3 +1065,22 @@ kubectl port-forward -n istio-system svc/grafana 3000:3000        # http://local
 - Kiali reads Prometheus + the Kubernetes API (no policy needed). No Prometheus → empty graph.
 - Request count (like ALB `RequestCount` in CloudWatch): `sum(increase(istio_requests_total{destination_workload="nginx"}[1d]))`.
 - **Lab vs production:** one Prometheus pod with emptyDir and 15d retention. Production: kube-prometheus-stack, 2 replicas, PVC, long-term store (Thanos / Mimir / VictoriaMetrics / Amazon Managed Prometheus) via sidecar or remote_write, Alertmanager + Watchdog alert.
+
+### 19.8 Traffic management: v2, canary, blue-green (by hand)
+Files in `deploy/overlays/local-istio/`:
+- `api-v2-deployment.yaml`: same image, `APP_VERSION=v2`, labels `app: api, version: v2`, SA `api` (policies already allow it). Full image tag: the `images:` transformer in `../local` doesn't reach files in this overlay.
+- kustomization patch: existing `api` gets pod label `version: v1` + `APP_VERSION=v1` (selector unchanged; it is immutable).
+- `destinationrule-api.yaml`: subsets `v1` / `v2` by the `version` label ("target groups").
+- `virtualservice-api.yaml`: **mesh** VirtualService (no `gateways:`), applied in the caller's (nginx) sidecar. Needs nginx to send `Host: api:8080` (see the Host-header fix).
+
+```bash
+for i in $(seq 1 100); do curl -s http://bookstore.localhost/api/info; echo; done | sort | uniq -c       # who answered
+for i in $(seq 1 20); do curl -s -H 'x-version: v2' http://bookstore.localhost/api/info; echo; done | sort | uniq -c
+```
+| Setup | Result |
+|---|---|
+| No api VirtualService, 1 v1 + 1 v2 pod | ~50/50: split = pod count (like a rolling update) |
+| Weights 90/10 | ~10% v2 (8-13 per 100; weighted random per request), independent of pod count |
+| Header rule `x-version: v2` → v2, catch-all → v1 | Blue-green: testers see green, users stay on blue; switch/rollback = change the catch-all subset |
+
+Rules are checked top to bottom, first match wins: keep the catch-all **last**. A rolling update can't do 1% steps, pause on metrics or route by header; Argo Rollouts (Stage 2.5) automates these same weight edits plus Prometheus analysis and automatic rollback.

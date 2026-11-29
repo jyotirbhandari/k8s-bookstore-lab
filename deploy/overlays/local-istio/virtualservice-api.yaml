@@ -1,0 +1,35 @@
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: api
+#spec:
+#  hosts:
+#  - api.bookstore.svc.cluster.local
+#  http:
+#  - route:
+#    - destination:
+#        host: api.bookstore.svc.cluster.local
+#        subset: v1
+#      weight: 90
+#    - destination:
+#        host: api.bookstore.svc.cluster.local
+#        subset: v2
+#      weight: 10
+spec:
+  hosts:
+  - api.bookstore.svc.cluster.local
+  http:
+  - name: testers-to-green            # rule 1: only requests with the header
+    match:
+    - headers:
+        x-version:
+          exact: v2
+    route:
+    - destination:
+        host: api.bookstore.svc.cluster.local
+        subset: v2
+  - name: users                       # rule 2: everyone else (keep this LAST, no match = catch-all)
+    route:
+    - destination:
+        host: api.bookstore.svc.cluster.local
+        subset: v1                    # blue; the switch = change to v2
