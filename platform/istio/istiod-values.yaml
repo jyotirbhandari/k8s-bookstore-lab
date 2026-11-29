@@ -1,0 +1,7 @@
+autoscaleEnabled: false          # 1 istiod is plenty for a lab (no HPA)
+resources:
+  requests:
+    cpu: 100m                    # default 500m
+    memory: 512Mi                # default 2048Mi
+meshConfig:
+  accessLogFile: /dev/stdout     # sidecars log every request (learning)

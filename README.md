@@ -27,6 +27,7 @@ A hands-on learning repo. It deploys a small **Bookstore** app (nginx + Node.js 
 16. [Local cluster: Colima + kind + Calico](#16-local-cluster-colima--kind--calico)
 17. [Secrets from Vault (local): Vault CE + External Secrets](#17-secrets-from-vault-local-vault-ce--external-secrets)
 18. [ServiceAccounts: one identity per component](#18-serviceaccounts-one-identity-per-component)
+19. [Istio (sidecar mode)](#19-istio-sidecar-mode)
 
 ---
 
@@ -97,6 +98,8 @@ k8s-bookstore-lab/
 │   │   ├── values.yaml          Vault CE standalone: file storage 1Gi PVC, injector off, UI on
 │   │   ├── bookstore-read.hcl   policy: read secret/data/bookstore/*
 │   │   └── configure.sh         KV engine, policy, Kubernetes auth, role "eso" (no secrets; rerunnable)
+│   ├── istio/
+│   │   └── istiod-values.yaml   istiod 1.32.0: top-level fields, small requests, no HPA, access logs on
 │   └── external-secrets/
 │       ├── values.yaml          ESO chart values (SA name external-secrets = Vault role binding)
 │       └── cluster-secret-store.yaml   how ESO reaches Vault (address, KV v2, k8s auth, audience vault)
@@ -118,6 +121,7 @@ k8s-bookstore-lab/
             │                      externalsecret-{postgres,mongo}.yaml (Secrets created from Vault by ESO),
             │                      images: multi-arch API tag, patches: nginx 1 replica, HPA min 1
             └── migrate/         the migration Job for kind: base/migrate + namespace + multi-arch tag
+        └── local-istio/         = ../local + istio-injection=enabled on the namespace (later: gateway, mTLS, policies)
 ```
 
 **Rules used in this repo**
@@ -508,6 +512,11 @@ Real problems we hit while building this, and how we found them.
 | Pod `CreateContainerConfigError` | The Secret referenced by `secretKeyRef` doesn't exist (e.g. between deleting the manual Secret and ESO creating it) | `kubectl describe pod` → Events | Create the Secret / wait for ESO; the kubelet retries by itself |
 | `kubectl kustomize` renders fine but `apply` fails (`apiVersion not set`, a boolean like `fals`) | Kustomize only rearranges YAML; it does **not** validate against Kubernetes rules | `kubectl apply -k … --dry-run=server` | Always dry-run against the API server before applying |
 | Re-applying the migration Job: `field is immutable` | A Job's pod template can't change after creation | Dry-run error | `kubectl delete job db-migrate` → apply again (migrations are idempotent → "skip") |
+| Istio Helm repo's newest chart is 1.30.x while `istioctl` (brew) is 1.32.0 | The **old** repo URL `istio-release.storage.googleapis.com/charts` no longer gets new releases. 1.30 doesn't even support Kubernetes 1.37 | Compare `helm search repo istio/istiod` with `istioctl version --remote=false`; Istio's supported-releases table | `helm repo add istio https://blob.istio.io/istio-release/charts` |
+| `Upgrade Required` (HTTP 426) after adding sidecars | nginx `proxy_pass` uses **HTTP/1.0** by default; nginx's Envoy sidecar rejects HTTP/1.0 | curl body; worked before Istio | `proxy_http_version 1.1;` + `proxy_set_header Connection "";` in `configmap-proxy.yaml` (base), restart nginx |
+| API exits with `getaddrinfo ENOTFOUND mongo` | `mongo` is a **headless** Service: DNS only returns **Ready** pods; mongo was restarting at the same time | `kubectl logs deploy/api -c api --previous` | Self-heals when Mongo is Ready. Restart DBs first, then the API |
+| A fix "doesn't work" right after `rollout restart` | The **old** pod still serves until the new one is Ready | `kubectl rollout status` | Wait for the rollout, then test. Check the file inside the pod with `kubectl exec … -c nginx` |
+| `kubectl logs/exec` on a `2/2` pod picks the wrong container | Two containers: app + `istio-proxy` | Hint in the output | Add `-c <container>` |
 | kind nodes `NotReady`, CoreDNS `Pending` | No CNI yet (`disableDefaultCNI: true`) | `kubectl describe node` → `cni plugin not initialized` | Expected until Calico is running |
 | `docker.io` pull fails with `toomanyrequests` | Docker Hub anonymous rate limit | Events | Use `mirror.gcr.io/library/<image>` |
 
@@ -577,12 +586,21 @@ Real problems we hit while building this, and how we found them.
   - [x] metrics-server 3.14.0 (`kubectl top` works)
   - [x] Traefik 43.0.0 (ingress controller; ingress-nginx is retired)
   - [x] Bookstore via `deploy/overlays/local` → http://bookstore.localhost (books from local Postgres)
-- [ ] Stage 2: **Istio sidecar mode**: mTLS, AuthorizationPolicy, Prometheus, Grafana, Kiali, tracing, canary, fault injection
-- [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel migration)
+- [ ] Stage 2: **Istio sidecar mode** (Calico stays)
+  - [x] 2a concepts: istiod, Envoy sidecars, injection, CRDs, Linux namespaces vs K8s namespaces
+  - [x] 2b install Istio 1.32.0 (Helm: base → istiod; istioctl 1.32.0 for debugging); gateway comes in 2d (Traefik holds ports 80/443 until then)
+  - [x] 2c sidecar injection on `bookstore` → pods 2/2 (`overlays/local-istio`)
+  - [ ] 2d `local-istio` overlay: Istio ingress gateway replaces Traefik (+ its NetworkPolicy)
+  - [ ] 2e mTLS STRICT (PeerAuthentication) + AuthorizationPolicy by ServiceAccount
+  - [ ] 2f observability: Prometheus, Grafana, Kiali, tracing (NetworkPolicy for scraping :15020)
+  - [ ] 2g canary + blue-green **by hand** (VirtualService/DestinationRule weights, v2 image / APP_VERSION) + fault injection
+- [ ] Stage 2.5: **GitOps + progressive delivery**
+  - [ ] Argo CD: platform/ + overlays from Git (app-of-apps)
+  - [ ] Argo Rollouts: `Rollout` replaces the api Deployment; canary + blue-green automated with Istio; Prometheus AnalysisTemplate → automatic rollback
+- [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel + waypoint); Gateway API `HTTPRoute`; Argo Rollouts via its Gateway API plugin
 - [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
 - [x] Dedicated ServiceAccount per component (`api`, `nginx`, `postgres`, `mongo`, `db-migrate`, `pg-backup`) + `automountServiceAccountToken: false`
-- [ ] Argo CD (GitOps)
 
 ---
 
@@ -884,3 +902,66 @@ kubectl exec -n bookstore deploy/api -- ls /var/run/secrets/kubernetes.io/servic
 - **Credentials still work:** the **kubelet** fills env vars from Secrets for any SA (same namespace only). App SAs never talk to Vault; only ESO's SA does.
 - **What the SAs give:** today, no token in containers and per-component RBAC/audit. With **Istio**, the SA becomes the workload identity: `spiffe://cluster.local/ns/bookstore/sa/api` in mTLS certificates, used by AuthorizationPolicy (`only sa/nginx may call api`). NetworkPolicies still match **labels**.
 - **The common pattern:** SA token → trusted authority checks it with the API server (TokenReview) → issues something. ESO → Vault → Vault token; Istio sidecar → istiod → certificate; EKS pod → AWS STS (IRSA) → temporary credentials.
+
+---
+
+## 19. Istio (sidecar mode)
+
+Calico stays (pod network + NetworkPolicy). Istio adds a **control plane** (`istiod`: config → Envoy, certificate authority, injection webhook) and a **data plane** (an Envoy `istio-proxy` sidecar in every pod).
+
+### 19.1 Versions first
+```bash
+brew install istioctl && istioctl version --remote=false          # 1.32.0
+helm repo add istio https://blob.istio.io/istio-release/charts      # ⚠️ NOT the old storage.googleapis.com URL (stuck at 1.30)
+helm search repo istio/istiod --versions | head -3                 # chart must match istioctl
+istioctl x precheck                                                # K8s version, permissions, leftovers
+```
+Istio 1.32 supports Kubernetes 1.33–1.37 (1.30 stops at 1.36). Keep `istioctl` within one minor version of the control plane.
+
+### 19.2 Install: base (CRDs) → istiod
+```bash
+helm install istio-base istio/base --version 1.32.0 -n istio-system --create-namespace --set defaultRevision=default
+kubectl get crds | grep -c istio.io                                # 15 CRDs, 0 pods (schema only)
+
+# Values are TOP-LEVEL in this chart (not "pilot:"; never "_internal_defaults_do_not_set:")
+helm template istiod istio/istiod --version 1.32.0 -n istio-system -f platform/istio/istiod-values.yaml \
+  | grep -E 'memory: 512Mi|cpu: 100m|accessLogFile|^kind: HorizontalPodAutoscaler'   # prove values are USED
+helm install istiod istio/istiod --version 1.32.0 -n istio-system -f platform/istio/istiod-values.yaml --wait
+kubectl get mutatingwebhookconfigurations | grep istio             # istio-sidecar-injector
+istioctl version                                                   # client = control plane = 1.32.0; data plane none
+```
+
+| CRD group | Main kinds |
+|---|---|
+| `networking.istio.io` | VirtualService, DestinationRule, Gateway, ServiceEntry, Sidecar |
+| `security.istio.io` | PeerAuthentication (mTLS), AuthorizationPolicy, RequestAuthentication |
+| `telemetry.istio.io` | Telemetry |
+Gateway API CRDs (`Gateway`, `HTTPRoute`) are a separate project, installed later.
+
+**Concepts:** a pod's containers share one Linux **net namespace**, so the sidecar's iptables rules capture the app's traffic. Injection happens only when a pod is **created** (namespace label → mutating webhook), so existing pods need a restart. Linux namespaces (pid, net, mnt…) + cgroups are what every container is made of; a Kubernetes namespace is just an API folder.
+
+### 19.3 Sidecar injection (`overlays/local-istio`)
+```yaml
+# deploy/overlays/local-istio/kustomization.yaml: an overlay ON TOP of overlays/local
+resources: [../local]
+patches:
+- target: {kind: Namespace, name: bookstore}
+  patch: |-
+    - op: add
+      path: /metadata/labels
+      value: {istio-injection: enabled}
+```
+```bash
+kubectl diff -k deploy/overlays/local-istio          # only the Namespace label changes → nothing restarts
+kubectl apply -k deploy/overlays/local-istio
+# Injection only happens to NEW pods. Restart DBs first, then the apps (headless DNS needs Ready DB pods)
+kubectl rollout restart statefulset/postgres statefulset/mongo -n bookstore
+kubectl rollout status statefulset/mongo -n bookstore
+kubectl rollout restart deployment/api deployment/nginx -n bookstore
+kubectl get pods -n bookstore                         # 2/2 = app + istio-proxy
+istioctl proxy-status                                 # sidecars connected to istiod (CDS/LDS/EDS/RDS = Envoy config types)
+istioctl version                                      # data plane version: 1.32.0
+```
+- mTLS mode is **PERMISSIVE** by default: Traefik (no sidecar) still reaches nginx in plain HTTP; sidecar-to-sidecar traffic (nginx→api→DBs) is mTLS automatically.
+- NetworkPolicies keep working: same labels, same ports.
+- Pods created before the label (finished Jobs) have no sidecar.
