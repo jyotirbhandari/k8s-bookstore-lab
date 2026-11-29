@@ -1,0 +1,3 @@
+installCRDs: true
+serviceAccount:
+  name: external-secrets     # MUST match bound_service_account_names in the Vault role "eso"

@@ -25,6 +25,7 @@ A hands-on learning repo. It deploys a small **Bookstore** app (nginx + Node.js 
 14. [Roadmap](#14-roadmap)
 15. [Teardown](#15-teardown)
 16. [Local cluster: Colima + kind + Calico](#16-local-cluster-colima--kind--calico)
+17. [Secrets from Vault (local): Vault CE + External Secrets](#17-secrets-from-vault-local-vault-ce--external-secrets)
 
 ---
 
@@ -90,7 +91,14 @@ k8s-bookstore-lab/
 │   ├── kind/cluster.yaml        2 nodes, default CNI off, podSubnet 10.244.0.0/16, ports 80/443
 │   ├── calico/values.yaml       Tigera operator values: IP pool = podSubnet, VXLANCrossSubnet
 │   ├── metrics-server/values.yaml   --kubelet-insecure-tls (kind's self-signed kubelet certs; lab only)
-│   └── traefik/values.yaml      ingress controller: control-plane node, hostPort 80/443, Service ClusterIP
+│   ├── traefik/values.yaml      ingress controller: control-plane node, hostPort 80/443, Service ClusterIP
+│   ├── vault/
+│   │   ├── values.yaml          Vault CE standalone: file storage 1Gi PVC, injector off, UI on
+│   │   ├── bookstore-read.hcl   policy: read secret/data/bookstore/*
+│   │   └── configure.sh         KV engine, policy, Kubernetes auth, role "eso" (no secrets; rerunnable)
+│   └── external-secrets/
+│       ├── values.yaml          ESO chart values (SA name external-secrets = Vault role binding)
+│       └── cluster-secret-store.yaml   how ESO reaches Vault (address, KV v2, k8s auth, audience vault)
 └── deploy/                      KUBERNETES YAML (how it runs)
     ├── base/                    THE SAME ON EVERY CLUSTER ("main recipe"). Never applied directly.
     │   ├── kustomization.yaml   lists: postgres, mongo, api, nginx, backup, policies (NOT migrate)
@@ -105,6 +113,7 @@ k8s-bookstore-lab/
         ├── openshift/           + ingress.yaml (sandbox host, openshift-default class, route edge annotation)
         └── local/               + namespace.yaml (bookstore), ingress.yaml (Traefik, bookstore.localhost),
             │                      allow-ingress-to-nginx.yaml (Traefik ns → nginx:8080),
+            │                      externalsecret-{postgres,mongo}.yaml (Secrets created from Vault by ESO),
             │                      images: multi-arch API tag, patches: nginx 1 replica, HPA min 1
             └── migrate/         the migration Job for kind: base/migrate + namespace + multi-arch tag
 ```
@@ -490,6 +499,11 @@ Real problems we hit while building this, and how we found them.
 | `bookstore.localhost` **hangs**, then `504 Gateway Timeout` from Traefik | `default-deny-ingress` blocks Traefik → nginx (Calico silently drops). On the sandbox, OpenShift's own `allow-from-openshift-ingress` hid this | `curl -v -m 40` → `Connected` + 504 after ~30s; port-forward works (bypasses policies) | `allow-ingress-to-nginx` in the overlay (from the ingress controller's namespace) |
 | Fresh cluster: API `CrashLoopBackOff`, then fine after ~2 min | `server.js` exits if Mongo isn't reachable within 3s at start-up; all pods start together on a new cluster | `kubectl logs deploy/api --previous` | Self-heals once Mongo is up. Better: retry in the app, or an initContainer |
 | Migration Job on kind: `exec format error` (expected if not fixed) | `base/migrate` has the amd64-only tag; `migrate/` isn't in the overlay, so `images:` doesn't reach it | `kubectl kustomize deploy/overlays/local \| grep image:` (Job missing) | `deploy/overlays/local/migrate/` with its own `images:` |
+| `jq '.data.data \| keys, .data.metadata.version'` prints `null` for the version | jq precedence: the comma runs **inside** `.data.data` | Output | Use brackets: `jq '(.data.data \| keys), .data.metadata.version'` |
+| `No value found at secret/data/bookstore/mongo` | The pipe was stopped before `vault kv put` (and the values were printed on screen) | `vault kv get` | Run the **whole** pipe: get → jq → `kubectl exec -i … vault kv put … -` |
+| A script never ends / repeats itself | The "run it" line was pasted **into** the script (it called itself) | `tail` the file | Keep terminal commands out of script files |
+| `secret/` missing in a real Vault | Only **dev mode** mounts KV at `secret/` automatically | `vault secrets list` | `vault secrets enable -path=secret kv-v2` |
+| Pod `CreateContainerConfigError` | The Secret referenced by `secretKeyRef` doesn't exist (e.g. between deleting the manual Secret and ESO creating it) | `kubectl describe pod` → Events | Create the Secret / wait for ESO; the kubelet retries by itself |
 | kind nodes `NotReady`, CoreDNS `Pending` | No CNI yet (`disableDefaultCNI: true`) | `kubectl describe node` → `cni plugin not initialized` | Expected until Calico is running |
 | `docker.io` pull fails with `toomanyrequests` | Docker Hub anonymous rate limit | Events | Use `mirror.gcr.io/library/<image>` |
 
@@ -562,7 +576,9 @@ Real problems we hit while building this, and how we found them.
 - [ ] Stage 2: **Istio sidecar mode**: mTLS, AuthorizationPolicy, Prometheus, Grafana, Kiali, tracing, canary, fault injection
 - [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel migration)
 - [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
-- [ ] Argo CD (GitOps) and Vault + External Secrets
+- [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
+- [ ] Dedicated ServiceAccount per component (needed for Istio identities) + `automountServiceAccountToken: false`
+- [ ] Argo CD (GitOps)
 
 ---
 
@@ -655,10 +671,10 @@ Why ingress-nginx isn't used: the Kubernetes project retired it (maintenance end
 kubectl config current-context                                   # kind-bookstore
 kubectl config set-context --current --namespace=bookstore       # default namespace (like oc project)
 
-# 1. Namespace + secrets (not in Git, applied by hand; Vault + ESO later)
-kubectl apply -f deploy/overlays/local/namespace.yaml
-kubectl apply -f deploy/base/postgres/secret.yaml -n bookstore
-kubectl apply -f deploy/base/mongo/secret.yaml    -n bookstore
+# 1. Secrets come from Vault via ESO (§17): set up Vault + ESO FIRST, then the overlay's
+#    ExternalSecrets create postgres-credentials / mongo-credentials automatically.
+#    (Without Vault: kubectl apply -f deploy/base/{postgres,mongo}/secret.yaml -n bookstore
+#     and remove the externalsecret-*.yaml lines from the overlay.)
 
 # 2. The app (everything except the migration Job)
 kubectl apply -k deploy/overlays/local --dry-run=server
@@ -691,7 +707,142 @@ Open **http://bookstore.localhost**.
 | calico-apiserver | Serves the `projectcalico.org/v3` API |
 | goldmane / whisker | Flow-log aggregator / flow-log web UI |
 
-### 16.6 Delete / rebuild
+### 16.6 Daily stop / start and switching clusters
+```bash
+# Stop for the day (frees the Mac's CPU/RAM; data on the PVCs is kept)
+colima stop
+
+# Start again
+colima start
+docker ps --filter name=bookstore      # both node containers Up? If not: docker start bookstore-control-plane bookstore-worker
+kubectl --context kind-bookstore get nodes
+kubectl --context kind-bookstore get pods -n bookstore
+```
+**Two clusters, one kubectl:**
+```bash
+kubectl config get-contexts                     # * = current
+kubectl config use-context kind-bookstore       # switch (oc: same command, or oc login for OpenShift)
+kubectl --context <other> get pods              # one command against another cluster, without switching
+```
+⚠️ Always check `kubectl config current-context` before `apply` / `delete`.
+
+### 16.7 Delete / rebuild
 ```bash
 kind delete cluster --name bookstore            # everything gone in seconds; recreate with 16.1–16.2
 ```
+
+---
+
+## 17. Secrets from Vault (local): Vault CE + External Secrets
+
+**Goal:** passwords live only in **Vault**; **External Secrets Operator (ESO)** creates the same Kubernetes Secrets (`postgres-credentials`, `mongo-credentials`) from it, so the app YAML doesn't change.
+```
+Vault (ns vault)  ◄── ESO logs in with its ServiceAccount token (Kubernetes auth, TokenReview)
+      │ policy: read secret/data/bookstore/*
+      ▼
+ESO ──creates──► Secret "postgres-credentials" (ns bookstore) ──► api / postgres pods (unchanged)
+```
+| Term | Meaning |
+|---|---|
+| Vault Community Edition | Free, self-managed Vault (BSL 1.1: free to use, incl. production; not to resell as a service). Enterprise adds namespaces, replication, HSM… (not needed) |
+| ServiceAccount | A pod's **identity** (badge). ESO is a **program** that uses its badge to fetch secrets |
+| Seal / unseal | Data is encrypted; the key exists only **in memory** after unsealing. **Every restart → sealed again** |
+| Delivery options | ESO (chosen: app unchanged, works with any secret backend), Vault Secrets Operator (HashiCorp's equivalent), Vault Agent Injector (sidecar writes files; app must read files), CSI provider |
+
+### 17.1 Install Vault (standalone)
+```bash
+helm repo add hashicorp https://helm.releases.hashicorp.com
+helm install vault hashicorp/vault --version 0.34.1 --namespace vault --create-namespace \
+  -f platform/vault/values.yaml
+kubectl get pods -n vault                         # vault-0 0/1 Running = EXPECTED (not initialised/unsealed)
+kubectl exec -n vault vault-0 -- vault status     # Initialized false, Sealed true (exit code 2 = sealed)
+kubectl get clusterrolebinding | grep vault       # vault-server-binding → system:auth-delegator (TokenReview)
+```
+
+### 17.2 Initialise (once, ever) and unseal
+⚠️ `init` shows the unseal key + root token **once**. Keep them **outside the repo**, never in Git or chat.
+```bash
+mkdir -p ~/k8s-bookstore-lab-backups && chmod 700 ~/k8s-bookstore-lab-backups
+kubectl exec -n vault vault-0 -- vault operator init -key-shares=1 -key-threshold=1 -format=json \
+  > ~/k8s-bookstore-lab-backups/vault-init.json
+chmod 600 ~/k8s-bookstore-lab-backups/vault-init.json
+jq 'keys' ~/k8s-bookstore-lab-backups/vault-init.json         # field names only
+
+# Unseal (lab: 1 share, threshold 1; production: e.g. 5/3 held by different people, or KMS auto-unseal)
+jq -r '.unseal_keys_b64[0]' ~/k8s-bookstore-lab-backups/vault-init.json | pbcopy
+kubectl exec -it -n vault vault-0 -- vault operator unseal    # paste at the hidden prompt
+pbcopy < /dev/null                                            # clear the clipboard
+kubectl get pods -n vault                                     # vault-0 1/1
+```
+**After every Colima/kind restart:** Vault comes back **sealed** (`0/1`) → run the unseal lines again.
+
+### 17.3 Configure Vault (policy, Kubernetes auth, role)
+```bash
+jq -r '.root_token' ~/k8s-bookstore-lab-backups/vault-init.json | pbcopy
+kubectl exec -it -n vault vault-0 -- vault login -no-print     # paste; token stays inside the pod
+pbcopy < /dev/null
+./platform/vault/configure.sh                                  # rerunnable; "already enabled" is fine
+kubectl exec -n vault vault-0 -- vault read auth/kubernetes/role/eso
+```
+| Vault piece | Answers | AWS analogy |
+|---|---|---|
+| Policy `bookstore-read` | **What**: read `secret/data/bookstore/*` (KV v2 adds `data/` to the API path) | IAM permission policy |
+| Auth method `kubernetes` | **How** a client proves who it is (SA token → TokenReview) | OIDC provider (IRSA) |
+| Role `eso` | **Who** gets the policy: SA `external-secrets` in ns `external-secrets`, audience `vault`, token TTL 1h | IAM role + trust policy |
+Vault is **default deny**: a write with this policy → `403 permission denied`.
+
+### 17.4 Load the credentials into Vault (never printed, never in shell history)
+```bash
+# From an existing Kubernetes Secret:
+kubectl get secret postgres-credentials -n bookstore -o json | jq '.data | map_values(@base64d)' \
+  | kubectl exec -i -n vault vault-0 -- vault kv put -mount=secret bookstore/postgres -
+# Or from the local, gitignored secret.yaml (works for data: or stringData:):
+kubectl apply --dry-run=client -f deploy/base/mongo/secret.yaml -o json \
+  | jq '(.stringData // {}) + ((.data // {}) | map_values(@base64d))' \
+  | kubectl exec -i -n vault vault-0 -- vault kv put -mount=secret bookstore/mongo -
+
+kubectl exec -n vault vault-0 -- vault kv get -mount=secret -format=json bookstore/postgres \
+  | jq '(.data.data | keys), .data.metadata.version'           # key names + version only
+```
+KV v2 keeps versions: a second `kv put` → version 2; old versions stay (`-version=1`, `vault kv rollback`).
+
+### 17.5 Install ESO + connect it to Vault
+```bash
+helm repo add external-secrets https://charts.external-secrets.io
+helm install external-secrets external-secrets/external-secrets --version 2.15.0 \
+  --namespace external-secrets --create-namespace -f platform/external-secrets/values.yaml
+kubectl get pods -n external-secrets          # controller, webhook, cert-controller: wait for 1/1 (webhook!)
+kubectl api-resources --api-group=external-secrets.io      # ExternalSecret / ClusterSecretStore = v1
+kubectl apply -f platform/external-secrets/cluster-secret-store.yaml
+kubectl get clustersecretstore vault          # Valid, READY True
+```
+The chart installs its own CRDs (`installCRDs: true`), unlike Calico. If the store isn't Valid, `kubectl describe clustersecretstore vault` → the **Message** names the broken piece:
+
+| Message contains | Check |
+|---|---|
+| `no such host` / `connection refused` | `server:` address |
+| `Vault is sealed` | unseal (§17.2) |
+| `invalid role name` / `service account name not authorized` | role name / `bound_service_account_*` |
+| `invalid audience (aud) claim` | `audiences:` in the store vs `audience=` in the role |
+| `permission denied` (on the ExternalSecret) | policy path (`secret/data/...`) |
+
+### 17.6 Switch the app to Vault-backed Secrets
+```bash
+kubectl delete secret postgres-credentials mongo-credentials -n bookstore   # running pods unaffected
+kubectl apply -k deploy/overlays/local                                      # creates the 2 ExternalSecrets
+kubectl get externalsecrets -n bookstore                                    # SecretSynced, READY True
+kubectl get secret postgres-credentials -n bookstore -o jsonpath='{.metadata.ownerReferences[0].kind}'   # ExternalSecret
+kubectl rollout restart deployment/api -n bookstore && kubectl rollout status deployment/api -n bookstore
+curl -s http://bookstore.localhost/api/books                                # still works = proof
+```
+The app YAML didn't change: the **Secret name is the contract**. Delete an ESO-owned Secret and ESO recreates it (it watches what it owns).
+
+**ECS comparison:** ECS agent (execution role) fetches from Secrets Manager into env at task start. In Kubernetes that job is split: **ESO** (its SA → Vault role) keeps a K8s Secret in sync; the **kubelet** puts it into env at container start (`secretKeyRef`). A pod's own `serviceAccountName` ≈ ECS **task role**.
+
+### 17.7 Runbook
+| Task | Commands |
+|---|---|
+| After a Colima/kind restart | Unseal (§17.2). While sealed, ExternalSecrets show `SecretSyncedError`, but existing Secrets stay, so running pods keep working |
+| Rotate a password | `vault kv put` new version → `kubectl annotate externalsecret postgres-credentials force-sync=$(date +%s) --overwrite -n bookstore` (or wait ≤1h) → restart the pods (env vars only load at start). ⚠️ The **database's** password must be changed too (e.g. `ALTER USER`); Mongo's `MONGO_INITDB_*` only apply to an **empty** data dir |
+| Rebuild order on a new cluster | platform (Calico, metrics-server, Traefik, **Vault → init/unseal → configure.sh → load secrets**, **ESO → ClusterSecretStore**) → `apply -k deploy/overlays/local` → migrate. Applying the overlay before ESO exists → `no matches for kind "ExternalSecret"` |
+| Where the keys are | `~/k8s-bookstore-lab-backups/vault-init.json` (unseal key + root token), outside the repo, `chmod 600` |

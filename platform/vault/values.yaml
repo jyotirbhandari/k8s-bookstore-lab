@@ -1,0 +1,10 @@
+injector:
+  enabled: false            # no sidecar injector: ESO delivers the secrets
+server:
+  standalone:
+    enabled: true           # 1 server, file storage (default config: listener :8200, storage /vault/data)
+  dataStorage:
+    enabled: true
+    size: 1Gi               # default is 10Gi
+ui:
+  enabled: true             # web UI on :8200 (we'll port-forward)

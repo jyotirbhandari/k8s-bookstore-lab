@@ -6,6 +6,8 @@ resources:
 - ../../base
 - ingress.yaml
 - allow-ingress-to-nginx.yaml
+- externalsecret-postgres.yaml
+- externalsecret-mongo.yaml
 images:
 - name: ghcr.io/jyotirbhandari/bookstore-api
   newTag: sha-b41a021
