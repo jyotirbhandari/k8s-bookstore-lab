@@ -605,8 +605,8 @@ Real problems we hit while building this, and how we found them.
   - [x] 2c sidecar injection on `bookstore` → pods 2/2 (`overlays/local-istio`)
   - [x] 2d Istio ingress gateway replaces Traefik (manual gateway YAML + Gateway/VirtualService + policy patch)
   - [x] 2e security: STRICT mTLS (nginx Host-header fix) + AuthorizationPolicy by ServiceAccount (allow-nothing baseline, L7 rule on api)
+  - [x] 2f observability: Prometheus, Kiali, Grafana (tracing later: needs header propagation in the API)
   - [ ] Later: admission policy (ValidatingAdmissionPolicy) "app ServiceAccounts only via Deployment/StatefulSet/Job" + RBAC/GitOps (Stage 2.5)
-  - [ ] 2f observability: Prometheus, Grafana, Kiali, tracing (NetworkPolicy for scraping :15020)
   - [ ] 2g canary + blue-green **by hand** (VirtualService/DestinationRule weights, v2 image / APP_VERSION) + fault injection
 - [ ] Stage 2.5: **GitOps + progressive delivery**
   - [ ] Argo CD: platform/ + overlays from Git (app-of-apps)
@@ -1054,7 +1054,11 @@ curl -sfL https://raw.githubusercontent.com/istio/istio/release-1.32/samples/add
 kubectl apply -f platform/istio/addons/prometheus.yaml -f platform/istio/addons/kiali.yaml
 kubectl port-forward -n istio-system svc/prometheus 9090:9090     # http://localhost:9090/targets
 kubectl port-forward -n istio-system svc/kiali 20001:20001        # http://localhost:20001
+curl -sfL https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/grafana.yaml    -o platform/istio/addons/grafana.yaml
+kubectl apply -f platform/istio/addons/grafana.yaml
+kubectl port-forward -n istio-system svc/grafana 3000:3000        # http://localhost:3000 → Dashboards → istio
 ```
+- Grafana: Istio dashboards (Mesh, Service, Workload, Control Plane, Performance; Ztunnel for ambient later). Kiali = topology + config validation; Grafana = time-series history.
 - Prometheus **pulls** (scrapes) every 15s. Sidecars expose `istio_requests_total`, `istio_request_duration_milliseconds` on **:15020** (`/stats/prometheus`), found via pod annotations.
 - `bookstore` needs `allow-prometheus-scrape` (NetworkPolicy, istio-system → 15020). Port 15020 bypasses Envoy, so mTLS/AuthorizationPolicy don't apply.
 - Kiali reads Prometheus + the Kubernetes API (no policy needed). No Prometheus → empty graph.
