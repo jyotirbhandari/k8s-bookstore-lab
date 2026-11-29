@@ -608,6 +608,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 2f observability: Prometheus, Kiali, Grafana (tracing later: needs header propagation in the API)
   - [ ] Later: admission policy (ValidatingAdmissionPolicy) "app ServiceAccounts only via Deployment/StatefulSet/Job" + RBAC/GitOps (Stage 2.5)
   - [x] 2g-1..3 v2 + DestinationRule, canary weights, blue-green + header routing
+  - [x] 2g-4 fault injection (abort, delay), timeouts, retries
   - [ ] 2g canary + blue-green **by hand** (VirtualService/DestinationRule weights, v2 image / APP_VERSION) + fault injection
 - [ ] Stage 2.5: **GitOps + progressive delivery**
   - [ ] Argo CD: platform/ + overlays from Git (app-of-apps)
@@ -1084,3 +1085,14 @@ for i in $(seq 1 20); do curl -s -H 'x-version: v2' http://bookstore.localhost/a
 | Header rule `x-version: v2` → v2, catch-all → v1 | Blue-green: testers see green, users stay on blue; switch/rollback = change the catch-all subset |
 
 Rules are checked top to bottom, first match wins: keep the catch-all **last**. A rolling update can't do 1% steps, pause on metrics or route by header; Argo Rollouts (Stage 2.5) automates these same weight edits plus Prometheus analysis and automatic rollback.
+
+### 19.9 Resilience testing: fault injection, timeouts, retries
+| Test | Config | Result |
+|---|---|---|
+| Abort | api VS rule `testers-to-green`: `fault.abort` 50%, 503 | ~50% `503` body `fault filter abort`; users 100% 200. Metrics: only `reporter="source"`, `response_flags="FI"` (api never sees it) |
+| Delay + timeout | api VS: `fault.delay` 3s; **edge** VS: `timeout: 1s` | `504 in 1.008s`; users `200` in ms. Edge request cancelled → nginx metric `response_code="0"` |
+| Retries | api VS: abort 50%; **edge** VS: `retries: {attempts: 2, perTryTimeout: 2s, retryOn: 5xx}` | ~87% 200 (1 − 0.5³ = 87.5%) instead of 50%; nginx receives ~1.75 attempts per request |
+
+- Faults run in the **caller's** sidecar, **before** its router: a timeout or retry on the **same** rule doesn't apply to them. Put timeouts/retries on a different hop (here: the gateway).
+- **Canary analysis should use `reporter="source"`**: failures before the pod (fault, timeout, no upstream) are invisible with `reporter="destination"`.
+- Retries multiply backend load and are only safe for idempotent requests. A timeout doesn't undo work already started downstream.
