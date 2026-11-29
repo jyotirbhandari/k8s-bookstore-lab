@@ -4,6 +4,14 @@ const { pg, mongo } = require('./db');
 
 const app = express();
 app.use(express.json());
+const FAIL_RATE = Number(process.env.FAIL_RATE || 0);
+app.use((req, res, next) => {
+  const isProbe = req.path === '/api/healthz' || req.path === '/api/readyz';
+  if (FAIL_RATE > 0 && !isProbe && Math.random() < FAIL_RATE) {
+    return res.status(500).json({ error: 'simulated failure', pod: os.hostname() });
+  }
+  next();
+});
 
 // wrap async handlers so errors become 500s instead of crashes
 const h = (fn) => (req, res) =>
