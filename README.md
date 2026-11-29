@@ -99,7 +99,9 @@ k8s-bookstore-lab/
 │   │   ├── bookstore-read.hcl   policy: read secret/data/bookstore/*
 │   │   └── configure.sh         KV engine, policy, Kubernetes auth, role "eso" (no secrets; rerunnable)
 │   ├── istio/
-│   │   └── istiod-values.yaml   istiod 1.32.0: top-level fields, small requests, no HPA, access logs on
+│   │   ├── istiod-values.yaml   istiod 1.32.0: top-level fields, small requests, no HPA, access logs on
+│   │   └── ingress-gateway/     "manual" gateway: Deployment (inject.istio.io/templates: gateway, hostPort 80/443),
+│   │                            Service 80→8080 / 443→8443, ServiceAccount, Namespace istio-ingress
 │   └── external-secrets/
 │       ├── values.yaml          ESO chart values (SA name external-secrets = Vault role binding)
 │       └── cluster-secret-store.yaml   how ESO reaches Vault (address, KV v2, k8s auth, audience vault)
@@ -121,7 +123,8 @@ k8s-bookstore-lab/
             │                      externalsecret-{postgres,mongo}.yaml (Secrets created from Vault by ESO),
             │                      images: multi-arch API tag, patches: nginx 1 replica, HPA min 1
             └── migrate/         the migration Job for kind: base/migrate + namespace + multi-arch tag
-        └── local-istio/         = ../local + istio-injection=enabled on the namespace (later: gateway, mTLS, policies)
+        └── local-istio/         = ../local + injection label + Gateway/VirtualService (Istio front door),
+                                   policy patched traefik → istio-ingress, Traefik Ingress removed ($patch: delete)
 ```
 
 **Rules used in this repo**
@@ -517,6 +520,12 @@ Real problems we hit while building this, and how we found them.
 | API exits with `getaddrinfo ENOTFOUND mongo` | `mongo` is a **headless** Service: DNS only returns **Ready** pods; mongo was restarting at the same time | `kubectl logs deploy/api -c api --previous` | Self-heals when Mongo is Ready. Restart DBs first, then the API |
 | A fix "doesn't work" right after `rollout restart` | The **old** pod still serves until the new one is Ready | `kubectl rollout status` | Wait for the rollout, then test. Check the file inside the pod with `kubectl exec … -c nginx` |
 | `kubectl logs/exec` on a `2/2` pod picks the wrong container | Two containers: app + `istio-proxy` | Hint in the output | Add `-c <container>` |
+| Istio gateway: `curl` → `000` (connection refused) | Envoy only opens ports that a `Gateway` resource asks for (Traefik always listens → 404) | `kubectl get gateway -A` | Create the `Gateway` + `VirtualService` |
+| Objects from an overlay-on-overlay land in the wrong namespace | `namespace:` in `../local` only applies to what **local** includes; new files in `local-istio` had none | Render: no `namespace:` line | `namespace: bookstore` in `local-istio/kustomization.yaml` too |
+| A resource removed from the overlay (`$patch: delete`) still exists | `kubectl apply` never deletes (no **pruning**) | `kubectl get ingress` | Delete by hand; Argo CD can prune automatically |
+| `istio/gateway` chart: no hostPort option, Service `LoadBalancer` stays `<pending>` on kind | kind has no load balancer; the chart targets clouds | `helm show values … \| grep -i hostport` (empty) | Manual gateway YAML with hostPort (`platform/istio/ingress-gateway/`) |
+| After `PeerAuthentication STRICT`: home page 200 but `/api/books` **503**; nginx sidecar log: `UC … PassthroughCluster … allow_any` | nginx sent `Host: bookstore.localhost` to the api. Envoy's outbound routing matches on Host, found no mesh service, used **PassthroughCluster** (plain text, no mTLS) → the STRICT api sidecar reset it. PERMISSIVE had hidden this | `kubectl logs <nginx-pod> -c istio-proxy \| grep api/books` | Remove `proxy_set_header Host $host;` (nginx then sends `Host: api:8080`); keep the original host in `X-Forwarded-Host` |
+| A pod copying another app's label (`app: nginx`) | NetworkPolicy lets it in; it is listed in the Service's EndpointSlices (with `ports: null` if it lacks the named port → no traffic); `kubectl logs deploy/nginx` may pick it | `kubectl get endpointslices …`; "Found 2 pods" | Identity, not labels: STRICT mTLS + AuthorizationPolicy by ServiceAccount |
 | kind nodes `NotReady`, CoreDNS `Pending` | No CNI yet (`disableDefaultCNI: true`) | `kubectl describe node` → `cni plugin not initialized` | Expected until Calico is running |
 | `docker.io` pull fails with `toomanyrequests` | Docker Hub anonymous rate limit | Events | Use `mirror.gcr.io/library/<image>` |
 
@@ -590,8 +599,9 @@ Real problems we hit while building this, and how we found them.
   - [x] 2a concepts: istiod, Envoy sidecars, injection, CRDs, Linux namespaces vs K8s namespaces
   - [x] 2b install Istio 1.32.0 (Helm: base → istiod; istioctl 1.32.0 for debugging); gateway comes in 2d (Traefik holds ports 80/443 until then)
   - [x] 2c sidecar injection on `bookstore` → pods 2/2 (`overlays/local-istio`)
-  - [ ] 2d `local-istio` overlay: Istio ingress gateway replaces Traefik (+ its NetworkPolicy)
-  - [ ] 2e mTLS STRICT (PeerAuthentication) + AuthorizationPolicy by ServiceAccount
+  - [x] 2d Istio ingress gateway replaces Traefik (manual gateway YAML + Gateway/VirtualService + policy patch)
+  - [x] 2e security: STRICT mTLS (nginx Host-header fix) + AuthorizationPolicy by ServiceAccount (allow-nothing baseline, L7 rule on api)
+  - [ ] Later: admission policy (ValidatingAdmissionPolicy) "app ServiceAccounts only via Deployment/StatefulSet/Job" + RBAC/GitOps (Stage 2.5)
   - [ ] 2f observability: Prometheus, Grafana, Kiali, tracing (NetworkPolicy for scraping :15020)
   - [ ] 2g canary + blue-green **by hand** (VirtualService/DestinationRule weights, v2 image / APP_VERSION) + fault injection
 - [ ] Stage 2.5: **GitOps + progressive delivery**
@@ -965,3 +975,69 @@ istioctl version                                      # data plane version: 1.32
 - mTLS mode is **PERMISSIVE** by default: Traefik (no sidecar) still reaches nginx in plain HTTP; sidecar-to-sidecar traffic (nginx→api→DBs) is mTLS automatically.
 - NetworkPolicies keep working: same labels, same ports.
 - Pods created before the label (finished Jobs) have no sidecar.
+
+### 19.4 Ingress gateway (replaces Traefik)
+On EKS/clouds the `istio/gateway` Helm chart + `Service type: LoadBalancer` gives a cloud LB. **kind has no load balancer** and the chart has no hostPort option, so the gateway is written as plain YAML: a Deployment whose pod has `inject.istio.io/templates: gateway` (istiod turns it into a standalone Envoy; `image: auto`). Envoy runs non-root on 8080/8443; hostPort 80/443 and the Service (80→8080) map the standard ports.
+```bash
+kubectl apply -k platform/istio/ingress-gateway --dry-run=server
+helm uninstall traefik -n traefik                    # only one pod per node can own hostPort 80
+kubectl apply -k platform/istio/ingress-gateway
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost/      # 000: no Gateway config yet
+
+kubectl apply -k deploy/overlays/local-istio         # Gateway + VirtualService + policy patch
+kubectl delete ingress bookstore -n bookstore        # leftover: apply doesn't prune
+curl -s http://bookstore.localhost/api/books
+istioctl proxy-status | grep ingressgateway
+```
+| Object | Job | Traefik equivalent |
+|---|---|---|
+| `Gateway` (selects pods `istio: ingressgateway`) | Listener: port 80, host `bookstore.localhost` | entry point |
+| `VirtualService` (`gateways: [bookstore]`) | Route → `nginx.bookstore.svc.cluster.local:8080` | Ingress rules |
+| Policy `allow-ingress-to-nginx` (patched) | Allow namespace `istio-ingress` → nginx:8080 | allow `traefik` |
+JSON-patch path tip: a `/` inside a key is written `~1` (`kubernetes.io~1metadata.name`).
+**Back to the plain `local` overlay?** Reinstall Traefik (§16.3) and remove/scale down the Istio gateway (both want hostPort 80).
+
+### 19.5 Security: identity, STRICT mTLS
+```bash
+# Every sidecar has a ~24h certificate whose identity is its ServiceAccount
+istioctl proxy-config secret deploy/api -n bookstore -o json \
+  | jq -r '.dynamicActiveSecrets[] | select(.name=="default") | .secret.tlsCertificate.certificateChain.inlineBytes' \
+  | base64 -d | openssl x509 -noout -ext subjectAltName -dates     # URI:spiffe://cluster.local/ns/bookstore/sa/api
+
+# Label-spoofing test pod: label app=nginx, NO sidecar (tests/fake-nginx.yaml)
+kubectl apply -f tests/fake-nginx.yaml
+kubectl exec -n bookstore fake-nginx -- curl -sS -m 5 http://api:8080/api/books
+#   PERMISSIVE (default): books returned  → NetworkPolicy fooled by a copied label, plain text accepted
+#   STRICT:               curl: (56) Connection reset by peer → rejected at TLS level (no HTTP status)
+kubectl delete -f tests/fake-nginx.yaml
+```
+`deploy/overlays/local-istio/peerauthentication.yaml`: `PeerAuthentication` named **`default`** = whole namespace, `mtls.mode: STRICT`.
+**Before STRICT, ask "who sends plain text in?"** Gateway, sidecars, Jobs with native sidecars and kubelet probes are fine. A request that leaves a sidecar via **PassthroughCluster** (unknown Host header) is plain text and breaks; see §11.
+
+### 19.6 Security: AuthorizationPolicy (who may call whom, by identity)
+| Policy (`deploy/overlays/local-istio/authorizationpolicy-*.yaml`) | Allows |
+|---|---|
+| `allow-nothing` (`spec: {}`, no selector) | nothing: namespace-wide **deny baseline** (like `default-deny-ingress`) |
+| `nginx` | `istio-ingress/sa/istio-ingressgateway` |
+| `api` | `bookstore/sa/nginx`, **GET/POST on `/api/*`** (L7) |
+| `postgres` | `sa/api`, `sa/db-migrate`, `sa/pg-backup`, port 5432 (TCP: principals + ports only) |
+| `mongo` | `sa/api`, `sa/db-migrate`, port 27017 |
+
+Structure: `selector` (where) + `action` (ALLOW/DENY/CUSTOM/AUDIT; order CUSTOM → DENY → ALLOW) + `rules` (rules OR'd; inside a rule `from` AND `to` AND `when`). No policy = allow all; **any ALLOW policy on a workload = everything else denied**. In TCP rules, HTTP fields (`methods`, `paths`) never match → silent deny.
+
+Test (`tests/impostors.yaml`: two sidecar pods labelled `app: nginx`):
+| Test | Result | Layer |
+|---|---|---|
+| SA `default` → api | `403 RBAC: access denied` | Istio (identity) |
+| SA `nginx` → `GET /api/books` | 200 | Istio allows `sa/nginx` (any pod running as that SA **is** nginx to Istio) |
+| SA `nginx` → `DELETE /api/books` | 403 | Istio L7 rule |
+| label `app: nginx` → postgres:5432 | hangs | NetworkPolicy (Calico drops) |
+
+| Denied by | Looks like |
+|---|---|
+| NetworkPolicy | hang / timeout |
+| STRICT mTLS (no cert) | connection reset (TLS) |
+| AuthorizationPolicy HTTP | 403 `RBAC: access denied` |
+| AuthorizationPolicy TCP | connection closed right after connect |
+
+**Chain of trust:** NetworkPolicy trusts labels (anyone can set) → Istio trusts ServiceAccounts (only pod creators choose) → **RBAC** decides who may create pods. Knowing an SA name is not enough; using it needs `create pods` (or `serviceaccounts/token`) in that namespace. Close the gap with RBAC, GitOps and an admission policy (planned).

@@ -1,0 +1,14 @@
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: bookstore
+spec:
+  selector:
+    istio: ingressgateway          # which gateway pods (label on our gateway Deployment)
+  servers:
+  - port:
+      number: 80                   # Service port 80 → Envoy listens on targetPort 8080
+      name: http
+      protocol: HTTP
+    hosts:
+    - bookstore.localhost

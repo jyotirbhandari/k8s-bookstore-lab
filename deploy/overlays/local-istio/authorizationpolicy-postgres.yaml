@@ -1,0 +1,19 @@
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: postgres
+spec:
+  selector:
+    matchLabels:
+      app: postgres
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        principals:
+        - cluster.local/ns/bookstore/sa/api
+        - cluster.local/ns/bookstore/sa/db-migrate
+        - cluster.local/ns/bookstore/sa/pg-backup          # backup CronJob + restore Job
+    to:
+    - operation:
+        ports: ["5432"]

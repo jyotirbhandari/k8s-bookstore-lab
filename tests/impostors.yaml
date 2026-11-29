@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: impostor-default
+  namespace: bookstore
+  labels:
+    app: nginx                     # passes the NetworkPolicy
+spec:
+  serviceAccountName: default      # wrong identity → Istio should deny
+  containers:
+  - name: curl
+    image: curlimages/curl:8.11.1
+    command: ["sleep", "3600"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: impostor-nginx
+  namespace: bookstore
+  labels:
+    app: nginx
+spec:
+  serviceAccountName: nginx        # borrows nginx's identity → allowed, but only GET/POST on /api/*
+  containers:
+  - name: curl
+    image: curlimages/curl:8.11.1
+    command: ["sleep", "3600"]

@@ -1,0 +1,7 @@
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default            # "default" = applies to the whole namespace
+spec:
+  mtls:
+    mode: STRICT           # only mutual-TLS from mesh workloads; plain text is rejected

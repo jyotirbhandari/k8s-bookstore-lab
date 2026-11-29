@@ -1,0 +1,15 @@
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: bookstore
+spec:
+  hosts:
+  - bookstore.localhost
+  gateways:
+  - bookstore                      # only for traffic entering via the Gateway above
+  http:
+  - route:
+    - destination:
+        host: nginx.bookstore.svc.cluster.local   # full Service name (clearer than "nginx")
+        port:
+          number: 8080

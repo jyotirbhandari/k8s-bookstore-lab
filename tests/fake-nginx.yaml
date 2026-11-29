@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fake-nginx
+  namespace: bookstore
+  labels:
+    app: nginx                          # fools the NetworkPolicy "allow-nginx-to-api"
+  annotations:
+    sidecar.istio.io/inject: "false"    # opt out of injection → no Envoy, no certificate
+spec:
+  containers:
+  - name: curl
+    image: curlimages/curl:8.11.1
+    command: ["sleep", "3600"]
