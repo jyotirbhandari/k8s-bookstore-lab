@@ -15,6 +15,6 @@ spec:
       prometheus:
         address: http://prometheus.istio-system.svc:9090
         query: |
-          sum(rate(istio_requests_total{reporter="waypoint", destination_service_name="{{args.service}}", response_code!~"5.."}[1m]))
+          sum(rate(istio_requests_total{reporter="waypoint", destination_service_name=~"{{args.service}}|{{args.service}}-canary", response_code!~"5.."}[1m]))
           /
-          sum(rate(istio_requests_total{reporter="waypoint", destination_service_name="{{args.service}}"}[1m]))
+          sum(rate(istio_requests_total{reporter="waypoint", destination_service_name=~"{{args.service}}|{{args.service}}-canary"}[1m]))

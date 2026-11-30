@@ -3,19 +3,16 @@ kind: HTTPRoute
 metadata:
   name: api
 spec:
-  parentRefs:                           # attach to the api Service (mesh routing, not an edge gateway)
+  parentRefs:                           # mesh routing for the api Service (applied by the waypoint)
   - group: ""
     kind: Service
     name: api
     port: 8080
   rules:
-  - matches:                            # testers → green (blue-green preview)
-    - headers:
-      - name: x-version
-        value: preview
-    backendRefs:
-    - name: api-preview
+  - backendRefs:                        # Argo Rollouts (Gateway API plugin) changes these weights
+    - name: api                         # stable
       port: 8080
-  - backendRefs:                        # everyone else → active
-    - name: api
+      weight: 100
+    - name: api-canary                  # canary
       port: 8080
+      weight: 0

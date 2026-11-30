@@ -9,7 +9,7 @@ spec:
     name: api
   - group: ""
     kind: Service
-    name: api-preview
+    name: api-canary
   action: ALLOW
   rules:
   - from:

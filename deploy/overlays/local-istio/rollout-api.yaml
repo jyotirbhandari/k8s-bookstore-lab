@@ -75,8 +75,23 @@ spec:
             cpu: 300m
             memory: 256Mi
   strategy:
-    blueGreen:
-      activeService: api              # what users get (blue until promotion)
-      previewService: api-preview     # what testers get (green)
-      autoPromotionEnabled: false     # wait for a human to switch
-      scaleDownDelaySeconds: 60       # keep blue 60s after the switch: instant rollback window
+    canary:
+      stableService: api                # Rollouts points this Service at the stable pods
+      canaryService: api-canary         # ...and this one at the canary pods
+      trafficRouting:
+        plugins:
+          argoproj-labs/gatewayAPI:     # the plugin installed in 3f-1
+            httpRoute: api              # it changes the weights in this HTTPRoute
+            namespace: bookstore
+      analysis:
+        templates:
+        - templateName: success-rate
+        startingStep: 1                 # start measuring once the canary gets traffic
+        args:
+        - name: service
+          value: api
+      steps:
+      - setWeight: 20
+      - pause: {duration: 1m}
+      - setWeight: 50
+      - pause: {duration: 1m}

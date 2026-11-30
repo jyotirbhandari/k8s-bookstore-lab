@@ -18,7 +18,7 @@ resources:
 - rollout-api.yaml
 - destinationrule-api.yaml
 - analysistemplate-success-rate.yaml
-- service-api-preview.yaml
+- service-api-canary.yaml
 #- gateway.yaml
 #- virtualservice.yaml
 #- authorizationpolicy-api.yaml
