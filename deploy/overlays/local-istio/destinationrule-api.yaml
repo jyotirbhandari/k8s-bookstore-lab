@@ -10,10 +10,3 @@ spec:
       interval: 5s                 # check every 5s
       baseEjectionTime: 30s        # benched for 30s (longer each time)
       maxEjectionPercent: 50       # never bench more than half the chefs
-  subsets:
-  - name: stable
-    labels:
-      app: api                            # Rollouts adds rollouts-pod-template-hash here
-  - name: canary
-    labels:
-      app: api

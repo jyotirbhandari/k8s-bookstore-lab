@@ -13,11 +13,15 @@ resources:
 - authorizationpolicy-api.yaml
 - authorizationpolicy-postgres.yaml
 - authorizationpolicy-mongo.yaml
+- authorizationpolicy-api-waypoint.yaml
+- authorizationpolicy-api-from-waypoint.yaml
+- waypoint.yaml
+- httproute-api.yaml
 - rollout-api.yaml
 - destinationrule-api.yaml
-- virtualservice-api.yaml
 - analysistemplate-success-rate.yaml
 - service-api-preview.yaml
+#- virtualservice-api.yaml
 patches:
 - target:
     kind: Namespace
@@ -59,3 +63,11 @@ patches:
     metadata:
       name: bookstore
       namespace: bookstore
+# ambient: traffic to the api Service goes through the waypoint
+- target:
+    kind: Service
+    name: api
+  patch: |-
+    - op: add
+      path: /metadata/labels/istio.io~1use-waypoint
+      value: api-waypoint

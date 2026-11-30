@@ -1,0 +1,12 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: api-waypoint
+  labels:
+    istio.io/waypoint-for: service      # handles traffic addressed to Services
+spec:
+  gatewayClassName: istio-waypoint      # istiod creates the Deployment + Service + ServiceAccount api-waypoint
+  listeners:
+  - name: mesh
+    port: 15008
+    protocol: HBONE

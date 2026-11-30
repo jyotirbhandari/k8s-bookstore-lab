@@ -4,6 +4,7 @@ metadata:
   name: api-preview
   labels:
     app: api
+    istio.io/use-waypoint: api-waypoint   # in ambient, traffic to this Service goes through the waypoint
 spec:
   selector:
     app: api                    # Rollouts adds rollouts-pod-template-hash → only the GREEN pods

@@ -1,0 +1,21 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+spec:
+  parentRefs:                           # attach to the api Service (mesh routing, not an edge gateway)
+  - group: ""
+    kind: Service
+    name: api
+    port: 8080
+  rules:
+  - matches:                            # testers → green (blue-green preview)
+    - headers:
+      - name: x-version
+        value: preview
+    backendRefs:
+    - name: api-preview
+      port: 8080
+  - backendRefs:                        # everyone else → active
+    - name: api
+      port: 8080
