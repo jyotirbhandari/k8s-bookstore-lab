@@ -530,6 +530,7 @@ Real problems we hit while building this, and how we found them.
 | Kiali `KIA0106 Service Account not found for this principal` on postgres/mongo AuthorizationPolicies | Kiali only knows SAs of workloads it sees running; `db-migrate`/`pg-backup` are Job-only SAs | `kubectl get sa db-migrate pg-backup -n bookstore`; `istioctl analyze` shows no issue | False positive; keep the principals (removing them breaks migrations/backups). Proof: `kubectl create job pg-backup-manual --from=cronjob/pg-backup` completes |
 | `istioctl analyze`: `IST0118` port name doesn't follow Istio convention | Istio picks the protocol from the port name prefix or `appProtocol`; otherwise it sniffs | `istioctl analyze -n bookstore` | `appProtocol: tcp` on the postgres/mongo Service ports |
 | `IST0103` pod missing the Istio proxy | Pod created before injection was enabled (e.g. old Completed Job pods) | `istioctl analyze` | Delete / recreate the pod |
+| After the Mac slept overnight: api pods `CrashLoopBackOff` / not Ready, `MongoNetworkError: read ECONNRESET`; client sidecar log `UF,URX … CERTIFICATE_VERIFY_FAILED … certificate has expired` | A pod's Istio workload certificate (24h) wasn't renewed in time: the agent's renewal timer doesn't advance while the Colima VM is suspended, but expiry is wall-clock time. Every NEW mTLS connection to that pod fails | `istioctl proxy-config secret <pod> -n bookstore` (NOT AFTER in the past); `kubectl logs <client-pod> -c istio-proxy \| grep <port>` | Restart the affected (old) pods: `kubectl rollout restart statefulset/mongo statefulset/postgres deployment/nginx -n bookstore` + the ingress gateway. Daily start: restart pods older than ~24h |
 | kind nodes `NotReady`, CoreDNS `Pending` | No CNI yet (`disableDefaultCNI: true`) | `kubectl describe node` → `cni plugin not initialized` | Expected until Calico is running |
 | `docker.io` pull fails with `toomanyrequests` | Docker Hub anonymous rate limit | Events | Use `mirror.gcr.io/library/<image>` |
 
@@ -1167,3 +1168,13 @@ kubectl argo rollouts abort api -n bookstore        # back to 100% stable
 - The first revision skips the steps (nothing to compare with) → straight to stable.
 - When idle, both subsets point to the same (stable) hash.
 - Gotcha: after `git mv`, `git commit` without `git add` commits only the rename. Run `git status` before every commit.
+
+### 21.1 Daily start after the Mac slept (Istio certificates)
+Workload certificates live 24h and are renewed by each sidecar's agent. A suspended laptop can delay renewal past expiry (seen 2026-11-30: mongo-0 expired → all new api↔mongo connections failed with `certificate has expired`). After a long sleep:
+```bash
+kubectl get pods -A --sort-by=.metadata.creationTimestamp | head          # oldest pods first
+istioctl proxy-config secret mongo-0 -n bookstore                          # check NOT AFTER
+kubectl rollout restart statefulset/mongo statefulset/postgres deployment/nginx -n bookstore
+kubectl rollout restart deployment/istio-ingressgateway -n istio-ingress
+```
+(Plus Vault: unseal after a Colima/cluster restart, see §17.)
