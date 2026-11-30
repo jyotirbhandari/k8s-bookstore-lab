@@ -615,7 +615,8 @@ Real problems we hit while building this, and how we found them.
 - [ ] Stage 2.5: **GitOps + progressive delivery**
   - [x] Argo CD 3.6.3: root app-of-apps, AppProject bookstore, bookstore app (auto-sync, self-heal)
   - [x] Argo Rollouts 1.10.2: `Rollout` replaces the api Deployments; Git-driven canary (manual promote), Prometheus analysis → auto-promote (3.0) and auto-abort (4.0 FAIL_RATE) + `git revert`
-  - [ ] 2.5g blue-green with Rollouts; extras: migrate PreSync hook, platform AppProject, admission policy + RBAC
+  - [x] 2.5g blue-green with Rollouts (preview Service + header routing, manual promote)
+  - [ ] Extras: migrate PreSync hook, platform AppProject, admission policy + RBAC
 - [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel + waypoint); Gateway API `HTTPRoute`; Argo Rollouts via its Gateway API plugin
 - [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
@@ -1198,3 +1199,26 @@ kubectl argo rollouts retry rollout api -n bookstore     # re-run an aborted rol
 - Analysis needs traffic: no requests → no data → measurement fails. Keep a traffic generator (or synthetic checks) running.
 - Tuning: the 4.0 canary reached 50% before aborting because the first measurement still contained pre-canary traffic. Use an analysis **step** (must pass before the next `setWeight`) or a longer pause at the first weight.
 - Progressive delivery protects against bad **releases**, not shared **infrastructure** failures (e.g. the expired Mongo certificate broke stable and canary alike; the canary never became Ready, so Rollouts waited at step 0). Those need monitoring and alerting.
+
+### 21.3 Blue-green with Rollouts
+| File | Change |
+|---|---|
+| `service-api-preview.yaml` | Service `api-preview` (selector `app: api`; Rollouts adds the green hash) |
+| `rollout-api.yaml` | `strategy.blueGreen`: `activeService: api`, `previewService: api-preview`, `autoPromotionEnabled: false`, `scaleDownDelaySeconds: 60` |
+| `virtualservice-api.yaml` | `x-version: preview` → host `api-preview`; everything else → host `api` (no subsets/weights) |
+| `deploy/argocd/apps/bookstore.yaml` | `ignoreDifferences` on Service `.spec.selector["rollouts-pod-template-hash"]` (Rollouts edits the selectors) |
+
+```bash
+for i in $(seq 1 10); do curl -s http://bookstore.localhost/api/info; echo; done                       # users  → active (blue)
+for i in $(seq 1 10); do curl -s -H 'x-version: preview' http://bookstore.localhost/api/info; echo; done # testers → preview (green)
+kubectl get svc api api-preview -n bookstore -o custom-columns=NAME:.metadata.name,HASH:.spec.selector.rollouts-pod-template-hash
+kubectl argo rollouts promote api -n bookstore
+```
+| Release | Result |
+|---|---|
+| 5.0 (same commit as the canary → blue-green switch) | Went live **without a pause**: in canary mode the `api` Service had no hash, so Rollouts treated it as the first blue-green deploy |
+| 6.0 | `BlueGreenPause`: users 5.0 (`api` → blue hash), testers 6.0 (`api-preview` → green hash); promote → all users on 6.0 at once; blue scaled down after 60s |
+
+- **Migrate strategies in two commits:** first the strategy change alone (same version), then the release.
+- Rollback inside `scaleDownDelaySeconds`: blue pods still running → instant switch back. After it: new pods must start (like a fresh deploy).
+- Canary vs blue-green: canary = real users test it gradually, cheap (1 extra pod), auto-abort with analysis; blue-green = nobody exposed until the switch, all-at-once, needs a full second copy. Blue-green can also use `prePromotionAnalysis` (against the preview) and `autoPromotionEnabled: true`.
