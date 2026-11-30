@@ -17,6 +17,12 @@ spec:
     kind: Service
     jqPathExpressions:
     - .spec.selector["rollouts-pod-template-hash"]   # only the label Rollouts adds
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: api
+    jqPathExpressions:
+    - .spec.rules[].backendRefs[].weight                               # the plugin sets canary weights
+    - .metadata.labels["rollouts.argoproj.io/gatewayapi-canary"]       # the plugin marks the route during a canary
   syncPolicy:
     automated:
       selfHeal: true
