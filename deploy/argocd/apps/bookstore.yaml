@@ -29,5 +29,5 @@ spec:
       prune: true                           # objects removed from Git are deleted
     syncOptions:
     - PruneLast=true                        # delete old objects only after everything else is healthy
-    # - RespectIgnoreDifferences=true         # a sync keeps the live values of the ignored fields
+    - RespectIgnoreDifferences=true         # a sync keeps the live values of the ignored fields
 
