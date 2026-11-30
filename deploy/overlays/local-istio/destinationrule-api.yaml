@@ -4,6 +4,12 @@ metadata:
   name: api
 spec:
   host: api.bookstore.svc.cluster.local
+  trafficPolicy:
+    outlierDetection:
+      consecutive5xxErrors: 3      # 3 burnt dishes in a row → chef is benched
+      interval: 5s                 # check every 5s
+      baseEjectionTime: 30s        # benched for 30s (longer each time)
+      maxEjectionPercent: 50       # never bench more than half the chefs
   subsets:
   - name: v1
     labels:

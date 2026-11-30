@@ -609,7 +609,8 @@ Real problems we hit while building this, and how we found them.
   - [ ] Later: admission policy (ValidatingAdmissionPolicy) "app ServiceAccounts only via Deployment/StatefulSet/Job" + RBAC/GitOps (Stage 2.5)
   - [x] 2g-1..3 v2 + DestinationRule, canary weights, blue-green + header routing
   - [x] 2g-4 fault injection (abort, delay), timeouts, retries
-  - [ ] 2g canary + blue-green **by hand** (VirtualService/DestinationRule weights, v2 image / APP_VERSION) + fault injection
+  - [x] 2g-5 outlier detection (FAIL_RATE bad release) → **Stage 2 core done**
+  - [ ] 2h optional: gateway TLS, egress/ServiceEntry, Gateway API in sidecar mode, Istio CNI, revision upgrades; tracing (header propagation)
 - [ ] Stage 2.5: **GitOps + progressive delivery**
   - [ ] Argo CD: platform/ + overlays from Git (app-of-apps)
   - [ ] Argo Rollouts: `Rollout` replaces the api Deployment; canary + blue-green automated with Istio; Prometheus AnalysisTemplate → automatic rollback
@@ -1096,3 +1097,24 @@ Rules are checked top to bottom, first match wins: keep the catch-all **last**. 
 - Faults run in the **caller's** sidecar, **before** its router: a timeout or retry on the **same** rule doesn't apply to them. Put timeouts/retries on a different hop (here: the gateway).
 - **Canary analysis should use `reporter="source"`**: failures before the pod (fault, timeout, no upstream) are invisible with `reporter="destination"`.
 - Retries multiply backend load and are only safe for idempotent requests. A timeout doesn't undo work already started downstream.
+
+### 19.10 Outlier detection + the final traffic setup
+API switch (`app/api/src/server.js`, image `sha-89ffae7`+): `FAIL_RATE=0.5` → 50% of requests return 500; `/api/healthz` and `/api/readyz` are excluded, so the pod stays **Ready** (Kubernetes can't see the problem). Used again in Stage 2.5 as the "bad release".
+
+| Setup (api-v2 with `FAIL_RATE=0.5`, 50% of traffic to v2) | Errors per 100 |
+|---|---|
+| No outlier detection | ~25 (50% to v2 × 50% failing) |
+| `outlierDetection` in the DestinationRule (`consecutive5xxErrors: 3`, `interval: 5s`, `baseEjectionTime: 30s`, `maxEjectionPercent: 50`) | 11 in the first batch, then 0 over the next 1,400 |
+
+- Passive health check by the **caller's** sidecar (nginx's): real 5xx responses → the pod is ejected; on re-entry it's ejected again for longer (30s × times ejected).
+- Works **within a pool**: route to the whole Service (or a subset with several pods). A one-pod subset just becomes `503 no healthy upstream`.
+- `maxEjectionPercent` stops a shared problem (DB down) from ejecting every pod.
+- It **protects users but doesn't roll back**: the bad version stays deployed. Rollback = human or Argo Rollouts.
+
+**Final state committed in `overlays/local-istio`** (experiments off):
+| File | State |
+|---|---|
+| `virtualservice-api.yaml` | Blue-green: `x-version: v2` → subset v2, everyone else → v1 |
+| `destinationrule-api.yaml` | Subsets v1/v2 + outlier detection |
+| `virtualservice.yaml` (edge) | Retries on `connect-failure,refused-stream,unavailable,gateway-error` (not every 5xx: avoids duplicate writes) |
+| `api-v2-deployment.yaml` | Healthy v2 (`sha-89ffae7`, no `FAIL_RATE`) |

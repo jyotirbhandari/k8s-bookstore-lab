@@ -20,7 +20,7 @@ spec:
       serviceAccountName: api                   # same identity as v1 → AuthorizationPolicies allow it
       containers:
       - name: api
-        image: ghcr.io/jyotirbhandari/bookstore-api:sha-b41a021   # ← full tag: the "images:" fix in ../local does NOT reach files in this overlay
+        image: ghcr.io/jyotirbhandari/bookstore-api:sha-89ffae7   # ← full tag: the "images:" fix in ../local does NOT reach files in this overlay
         ports:
         - name: http
           containerPort: 8080
