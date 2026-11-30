@@ -6,6 +6,7 @@ resources:
 - gateway.yaml
 - virtualservice.yaml
 - allow-prometheus-scrape.yaml
+- allow-ambient.yaml
 - peerauthentication.yaml
 - authorizationpolicy-allow-nothing.yaml
 - authorizationpolicy-nginx.yaml

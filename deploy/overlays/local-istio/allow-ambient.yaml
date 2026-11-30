@@ -1,0 +1,15 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ambient
+spec:
+  podSelector: {}                    # every pod in bookstore
+  policyTypes:
+  - Ingress
+  ingress:
+  - ports:                           # HBONE: ztunnel-to-ztunnel mTLS tunnel (identity + AuthorizationPolicy still apply)
+    - protocol: TCP
+      port: 15008
+  - from:                            # kubelet health probes: ambient rewrites their source to this address
+    - ipBlock:
+        cidr: 169.254.7.127/32
