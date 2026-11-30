@@ -10,7 +10,6 @@ resources:
 - peerauthentication.yaml
 - authorizationpolicy-allow-nothing.yaml
 - authorizationpolicy-nginx.yaml
-- authorizationpolicy-api.yaml
 - authorizationpolicy-postgres.yaml
 - authorizationpolicy-mongo.yaml
 - authorizationpolicy-api-waypoint.yaml
@@ -21,6 +20,7 @@ resources:
 - destinationrule-api.yaml
 - analysistemplate-success-rate.yaml
 - service-api-preview.yaml
+#- authorizationpolicy-api.yaml
 #- virtualservice-api.yaml
 patches:
 - target:
@@ -30,7 +30,7 @@ patches:
     - op: add
       path: /metadata/labels
       value:
-        istio-injection: enabled
+        istio.io/dataplane-mode: ambient
 - patch: |-
     $patch: delete
     apiVersion: apps/v1
