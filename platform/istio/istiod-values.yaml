@@ -1,3 +1,4 @@
+profile: ambient                 # turns on ambient support in istiod (sidecars keep working)
 autoscaleEnabled: false          # 1 istiod is plenty for a lab (no HPA)
 resources:
   requests:

@@ -5,6 +5,11 @@ metadata:
   namespace: istio-ingress
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0              # don't start the new pod first: hostPort 80/443 can't be shared
+      maxUnavailable: 1        # stop the old pod first (a short gap), then start the new one
   selector:
     matchLabels:
       istio: ingressgateway
