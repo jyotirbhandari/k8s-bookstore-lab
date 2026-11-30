@@ -612,7 +612,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 2g-5 outlier detection (FAIL_RATE bad release) → **Stage 2 core done**
   - [ ] 2h optional: gateway TLS, egress/ServiceEntry, Gateway API in sidecar mode, Istio CNI, revision upgrades; tracing (header propagation)
 - [ ] Stage 2.5: **GitOps + progressive delivery**
-  - [ ] Argo CD: platform/ + overlays from Git (app-of-apps)
+  - [x] Argo CD 3.6.3: root app-of-apps, AppProject bookstore, bookstore app (auto-sync, self-heal)
   - [ ] Argo Rollouts: `Rollout` replaces the api Deployment; canary + blue-green automated with Istio; Prometheus AnalysisTemplate → automatic rollback
 - [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel + waypoint); Gateway API `HTTPRoute`; Argo Rollouts via its Gateway API plugin
 - [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
@@ -1118,3 +1118,29 @@ API switch (`app/api/src/server.js`, image `sha-89ffae7`+): `FAIL_RATE=0.5` → 
 | `destinationrule-api.yaml` | Subsets v1/v2 + outlier detection |
 | `virtualservice.yaml` (edge) | Retries on `connect-failure,refused-stream,unavailable,gateway-error` (not every 5xx: avoids duplicate writes) |
 | `api-v2-deployment.yaml` | Healthy v2 (`sha-89ffae7`, no `FAIL_RATE`) |
+
+## 20. Argo CD (GitOps)
+Argo CD **v3.6.3** (chart `argo/argo-cd` **10.20.0**), namespace `argocd` (not in the mesh: it only talks to GitHub and the Kubernetes API).
+
+```bash
+helm repo add argo https://argoproj.github.io/argo-helm && helm repo update argo
+helm install argocd argo/argo-cd --version 10.20.0 -n argocd --create-namespace -f platform/argocd/values.yaml --wait
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d | pbcopy   # password to clipboard
+kubectl port-forward -n argocd svc/argocd-server 8080:80      # http://localhost:8080, user admin
+
+# bootstrap (once): root app-of-apps manages everything in deploy/argocd/apps/
+kubectl apply -f deploy/argocd/root.yaml
+kubectl get applications,appprojects -n argocd
+```
+`platform/argocd/values.yaml`: `dex.enabled: false`, `notifications.enabled: false`, `configs.params.server.insecure: true`.
+
+| File | Kind | Purpose |
+|---|---|---|
+| `deploy/argocd/root.yaml` | Application `root` (project `default`) | Bootstrap; watches `deploy/argocd/apps/`; auto-sync, self-heal, **prune**. Lives OUTSIDE `apps/` so it doesn't manage itself |
+| `deploy/argocd/apps/project-bookstore.yaml` | AppProject `bookstore` (sync-wave `-1`) | Fence: only this repo, only namespace `bookstore`, cluster-scoped kinds only `Namespace` |
+| `deploy/argocd/apps/bookstore.yaml` | Application `bookstore` (project `bookstore`) | `deploy/overlays/local-istio`; auto-sync + self-heal, prune off |
+
+- **Adoption:** existing objects get the `argocd.argoproj.io/tracking-id` annotation on sync; no pod restarts (pod templates unchanged).
+- **Self-heal:** a `kubectl patch` is reverted within seconds (the controller watches the cluster); Git changes are polled every ~3 min. Repeated drift → growing self-heal **backoff**; a manual SYNC skips it. Emergency manual change = disable auto-sync first.
+- Objects created by hand (not from Git) are invisible to Argo CD (no tracking annotation).
+- Without the `resources-finalizer.argocd.argoproj.io` finalizer, deleting an Application leaves its resources running (orphaned).
