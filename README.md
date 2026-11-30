@@ -614,7 +614,8 @@ Real problems we hit while building this, and how we found them.
   - [ ] 2h optional: gateway TLS, egress/ServiceEntry, Gateway API in sidecar mode, Istio CNI, revision upgrades; tracing (header propagation)
 - [ ] Stage 2.5: **GitOps + progressive delivery**
   - [x] Argo CD 3.6.3: root app-of-apps, AppProject bookstore, bookstore app (auto-sync, self-heal)
-  - [ ] Argo Rollouts: `Rollout` replaces the api Deployment; canary + blue-green automated with Istio; Prometheus AnalysisTemplate → automatic rollback
+  - [x] Argo Rollouts 1.10.2: `Rollout` replaces the api Deployments; Git-driven canary (manual promote), Prometheus analysis → auto-promote (3.0) and auto-abort (4.0 FAIL_RATE) + `git revert`
+  - [ ] 2.5g blue-green with Rollouts; extras: migrate PreSync hook, platform AppProject, admission policy + RBAC
 - [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel + waypoint); Gateway API `HTTPRoute`; Argo Rollouts via its Gateway API plugin
 - [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
@@ -1178,3 +1179,22 @@ kubectl rollout restart statefulset/mongo statefulset/postgres deployment/nginx 
 kubectl rollout restart deployment/istio-ingressgateway -n istio-ingress
 ```
 (Plus Vault: unseal after a Colima/cluster restart, see §17.)
+
+### 21.2 Automatic analysis and rollback
+`deploy/overlays/local-istio/analysistemplate-success-rate.yaml`: PromQL success rate of `api` (non-5xx / all, `reporter="source"`, `[1m]`), `successCondition: result[0] >= 0.95`, `initialDelay: 30s`, `interval: 20s`, `failureLimit: 1`. The Rollout runs it as **background analysis** (`strategy.canary.analysis`, `startingStep: 1`, arg `service=api`); steps are timed (`pause: {duration: 1m}`), no human pause.
+
+| Release | Result |
+|---|---|
+| 3.0 (good) | AnalysisRun `Successful` (5 × `[1]`) → promoted to 100% automatically (~3 min) |
+| 4.0 (`FAIL_RATE=0.5`) | Measurements 0.958 ✔ → 0.929 ✖ → 0.902 ✖ → `RolloutAborted … failed (2) > failureLimit (1)` → weights back to 100% stable, canary scaled down, Rollout `Degraded`, Argo CD `Degraded`; users ~10% errors for ~2 min only |
+| `git revert` of 4.0 | Spec = the stable revision → Rollouts switches instantly (no new pods, no steps); Rollout + Argo CD `Healthy` |
+
+```bash
+kubectl get analysisrun -n bookstore
+kubectl get analysisrun <name> -n bookstore -o jsonpath='{.status.phase}{"\n"}{range .status.metricResults[*].measurements[*]}{.phase} {.value}{"\n"}{end}'
+kubectl argo rollouts retry rollout api -n bookstore     # re-run an aborted rollout (only after fixing the cause!)
+```
+- After an abort, Git still describes the bad version (Argo CD `Synced` + `Degraded`). The GitOps fix is `git revert`, not `retry`.
+- Analysis needs traffic: no requests → no data → measurement fails. Keep a traffic generator (or synthetic checks) running.
+- Tuning: the 4.0 canary reached 50% before aborting because the first measurement still contained pre-canary traffic. Use an analysis **step** (must pass before the next `setWeight`) or a longer pause at the first weight.
+- Progressive delivery protects against bad **releases**, not shared **infrastructure** failures (e.g. the expired Mongo certificate broke stable and canary alike; the canary never became Ready, so Rollouts waited at step 0). Those need monitoring and alerting.
