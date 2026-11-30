@@ -23,6 +23,10 @@ spec:
     name: api
     jqPathExpressions:
     - .spec.subsets[].labels["rollouts-pod-template-hash"]   # only the label Rollouts adds
+  - group: ""
+    kind: Service
+    jqPathExpressions:
+    - .spec.selector["rollouts-pod-template-hash"]   # only the label Rollouts adds
   syncPolicy:
     automated:
       selfHeal: true
@@ -30,4 +34,3 @@ spec:
     syncOptions:
     - PruneLast=true                        # delete old objects only after everything else is healthy
     - RespectIgnoreDifferences=true         # a sync keeps the live values of the ignored fields
-
