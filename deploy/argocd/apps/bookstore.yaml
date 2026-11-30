@@ -12,7 +12,22 @@ spec:
   destination:
     server: https://kubernetes.default.svc  # this same cluster
     namespace: bookstore
+  ignoreDifferences:
+  - group: networking.istio.io
+    kind: VirtualService
+    name: api
+    jqPathExpressions:
+    - .spec.http[].route[].weight           # Rollouts sets the canary weights
+  - group: networking.istio.io
+    kind: DestinationRule
+    name: api
+    jqPathExpressions:
+    - .spec.subsets[].labels["rollouts-pod-template-hash"]   # only the label Rollouts adds
   syncPolicy:
     automated:
-      selfHeal: true            # undo manual kubectl changes
-      prune: false              # don't delete objects removed from Git (yet)
+      selfHeal: true
+      prune: true                           # objects removed from Git are deleted
+    syncOptions:
+    - PruneLast=true                        # delete old objects only after everything else is healthy
+    # - RespectIgnoreDifferences=true         # a sync keeps the live values of the ignored fields
+
