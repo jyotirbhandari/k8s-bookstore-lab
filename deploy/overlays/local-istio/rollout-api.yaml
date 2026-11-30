@@ -23,7 +23,7 @@ spec:
           containerPort: 8080
         env:
         - name: APP_VERSION
-          value: "2.0"                    # change this in Git → a new revision → canary
+          value: "3.0"                    # change this in Git → a new revision → canary
         - name: PGHOST
           value: postgres
         - name: PGUSER
@@ -76,6 +76,13 @@ spec:
             memory: 256Mi
   strategy:
     canary:
+      analysis:                         # runs in the background from step 1 until the end
+        templates:
+        - templateName: success-rate
+        startingStep: 1
+        args:
+        - name: service
+          value: api  
       trafficRouting:
         istio:
           virtualService:
@@ -88,6 +95,6 @@ spec:
             canarySubsetName: canary
       steps:
       - setWeight: 20                     # 20% of traffic to the new version
-      - pause: {}                         # wait until a human promotes (or aborts)
+      - pause: {duration: 1m}                         # wait until a human promotes (or aborts)
       - setWeight: 50
-      - pause: {duration: 30s}
+      - pause: {duration: 1m}
