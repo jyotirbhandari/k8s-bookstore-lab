@@ -13,16 +13,6 @@ spec:
     server: https://kubernetes.default.svc  # this same cluster
     namespace: bookstore
   ignoreDifferences:
-  - group: networking.istio.io
-    kind: VirtualService
-    name: api
-    jqPathExpressions:
-    - .spec.http[].route[].weight           # Rollouts sets the canary weights
-  - group: networking.istio.io
-    kind: DestinationRule
-    name: api
-    jqPathExpressions:
-    - .spec.subsets[].labels["rollouts-pod-template-hash"]   # only the label Rollouts adds
   - group: ""
     kind: Service
     jqPathExpressions:
