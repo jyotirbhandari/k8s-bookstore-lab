@@ -530,6 +530,7 @@ Real problems we hit while building this, and how we found them.
 | Kiali `KIA0106 Service Account not found for this principal` on postgres/mongo AuthorizationPolicies | Kiali only knows SAs of workloads it sees running; `db-migrate`/`pg-backup` are Job-only SAs | `kubectl get sa db-migrate pg-backup -n bookstore`; `istioctl analyze` shows no issue | False positive; keep the principals (removing them breaks migrations/backups). Proof: `kubectl create job pg-backup-manual --from=cronjob/pg-backup` completes |
 | `istioctl analyze`: `IST0118` port name doesn't follow Istio convention | Istio picks the protocol from the port name prefix or `appProtocol`; otherwise it sniffs | `istioctl analyze -n bookstore` | `appProtocol: tcp` on the postgres/mongo Service ports |
 | `IST0103` pod missing the Istio proxy | Pod created before injection was enabled (e.g. old Completed Job pods) | `istioctl analyze` | Delete / recreate the pod |
+| Argo CD `OutOfSync` forever on HTTPRoute `api` although sync "Succeeded"; live route unchanged | `RespectIgnoreDifferences` with an ignore path inside `.spec.rules[]` keeps the live list when its structure changes; server defaults (`matches`, `group`, `kind`) then differ from Git | `kubectl get application bookstore -n argocd -o jsonpath='{range .status.resources[?(@.status=="OutOfSync")]}{.kind}/{.name}{"\\n"}{end}'`; Argo CD UI → DIFF | `kubectl apply -n bookstore -f <git file>` once; write server defaults explicitly in Git |
 | Gateway API `Gateway` PROGRAMMED `False`, generated pod Pending | The generated pod can't start (here: hostPort 80 still held by the old gateway); or no address on kind if the Service stays `LoadBalancer` | `kubectl get pods -n istio-ingress -o wide`; `kubectl describe pod` | Free the port / set `service: spec: type: ClusterIP` in the `parametersRef` ConfigMap |
 | Ingress gateway restart hangs: new pod `Pending` forever, old pod keeps running (found 161 min later) | Gateway uses hostPort 80/443 on the only `ingress-ready` node; a default rolling update starts the new pod first, but the ports are still held by the old one. No error, just Pending | `kubectl get pods -n istio-ingress -o wide` | `strategy.rollingUpdate: {maxSurge: 0, maxUnavailable: 1}` in `platform/istio/ingress-gateway/deployment.yaml` (old pod stops first, short gap) |
 | Whole site 503 right after `helm upgrade istiod` with `profile: ambient`; gateway log `URX,UC upstream_reset_before_response_started{connection_termination}`, nothing in nginx's sidecar log; api→DB still fine | The (26h-old, stuck) gateway proxy started before the profile change; the new istiod sent it an nginx endpoint without `tlsMode: istio` → the gateway sent plain text → nginx STRICT cut it. Best explanation (proxy bootstrap metadata vs new control-plane config), not fully proven | `istioctl proxy-config endpoint <gw-pod> -n istio-ingress --cluster "outbound\|8080\|\|nginx.bookstore.svc.cluster.local" -o json \| grep tlsMode` (missing) | Restart the gateway (fresh proxy from the new istiod) → 200. Rule: after changing istiod's profile/mesh config, restart the proxies |
@@ -1308,3 +1309,27 @@ kubectl get gateways.gateway.networking.k8s.io edge -n istio-ingress   # PROGRAM
 Removed: Istio `Gateway bookstore`, edge `VirtualService bookstore`, `platform/istio/ingress-gateway/` (namespace.yaml moved to edge-gateway), stale Argo CD ignoreDifferences (VS weights, DR hash).
 
 In ambient: **403** = denied by a waypoint (L7); **connection reset → 503 at the caller** = denied by ztunnel (L4, e.g. a missing principal on nginx's policy).
+
+### 22.5 Argo Rollouts canary through Gateway API (ambient)
+| Piece | File / setting |
+|---|---|
+| Plugin `argoproj-labs/gatewayAPI` v0.18.0 (`linux-arm64`, `sha256` pinned; controller restart to load it) | `deploy/argocd/apps/argo-rollouts.yaml` → `controller.trafficRouterPlugins` (chart already has `providerRBAC.gatewayAPI`) |
+| Two Services: `api` (stable) + `api-canary` (both `istio.io/use-waypoint`) | `service-api-canary.yaml` (replaces `service-api-preview.yaml`) |
+| HTTPRoute `api`: one rule, backends `api` 100 / `api-canary` 0 (server defaults written out) | `httproute-api.yaml` |
+| Rollout `strategy.canary`: `stableService`/`canaryService`, `trafficRouting.plugins.argoproj-labs/gatewayAPI.httpRoute: api`, background analysis, 20% → 1m → 50% → 1m | `rollout-api.yaml` |
+| Argo CD ignores HTTPRoute `api` weights + label `rollouts.argoproj.io/gatewayapi-canary` | `deploy/argocd/apps/bookstore.yaml` |
+| Analysis: `reporter="waypoint"`, `destination_service_name=~"api\|api-canary"` | `analysistemplate-success-rate.yaml` |
+
+| Release | Result |
+|---|---|
+| strategy switch (same 6.0) | no new revision (same pod-template hash) |
+| 7.0 | HTTPRoute 80/20 (label `in-progress`), 15×6.0 / 5×7.0, Argo CD Synced/Suspended → auto-promoted, weights back to 100/0 |
+| 8.0 (`FAIL_RATE=0.5`) | analysis failed → abort, weights 100/0, canary scaled down, users on 7.0 → `git revert` |
+
+Lessons:
+- The waypoint reports canary requests as `destination_service_name="api-canary"` (the backend it chose). Measuring only `api` would measure the healthy stable pods → a broken canary would pass. Better still: analyse only `api-canary`.
+- A good release passing proves nothing about the safety net; test the failure path once after every pipeline change.
+- `RespectIgnoreDifferences` + an ignored field **inside** a list whose structure changes = Argo CD keeps the old live list ("successfully synced" but nothing changed). Fix once with `kubectl apply -f` of the Git file, or change structure before enabling the option.
+- Server-filled defaults (HTTPRoute `matches`, backendRef `group`/`kind`) + `RespectIgnoreDifferences` → endless OutOfSync. Write the defaults in Git (or use Argo CD server-side diff).
+
+Checkpoint tags: `stage2-sidecar-final` (sidecar, blue-green), `stage3-ambient` (ambient, blue-green, Istio edge), `stage3-ambient-gateway-api` (ambient, blue-green, Gateway API edge), `stage3-ambient-rollouts-canary` (ambient, canary via plugin).
