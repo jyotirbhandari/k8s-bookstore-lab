@@ -1225,3 +1225,48 @@ kubectl argo rollouts promote api -n bookstore
 - **Migrate strategies in two commits:** first the strategy change alone (same version), then the release.
 - Rollback inside `scaleDownDelaySeconds`: blue pods still running → instant switch back. After it: new pods must start (like a fresh deploy).
 - Canary vs blue-green: canary = real users test it gradually, cheap (1 extra pod), auto-abort with analysis; blue-green = nobody exposed until the switch, all-at-once, needs a full second copy. Blue-green can also use `prePromotionAnalysis` (against the preview) and `autoPromotionEnabled: true`.
+
+## 22. Stage 3: Istio ambient mode (no sidecars)
+Same cluster, Calico stays. The sidecar's job is split in two:
+
+| Component | Where | Does |
+|---|---|---|
+| **ztunnel** | DaemonSet, one per node | L4: mTLS (HBONE tunnel on port 15008), identity per ServiceAccount, L4 AuthorizationPolicy, TCP metrics |
+| **waypoint** | Envoy Deployment created by istiod from a Gateway API `Gateway` (class `istio-waypoint`), only for services that need L7 | HTTP AuthorizationPolicy, HTTPRoute (header routing), DestinationRule traffic policy, retries, HTTP metrics |
+| **istio-cni** | DaemonSet, one per node, chained after Calico in `/etc/cni/net.d/10-calico.conflist` | Redirects each ambient pod's traffic into ztunnel (no init container, no restart needed to join) |
+| **Ingress gateway** | unchanged (north-south) | Edge; talks HBONE to ambient pods |
+
+Rule: L7 runs at the **destination's** waypoint (sidecar mode ran it in the **caller's** sidecar).
+
+### 22.1 Install (Istio 1.32.0, Gateway API v1.7.0)
+```bash
+git tag stage2-sidecar-final                                   # way back to the sidecar version
+# platform/istio/istiod-values.yaml: add  profile: ambient
+helm upgrade istiod istio/istiod --version 1.32.0 -n istio-system -f platform/istio/istiod-values.yaml --wait
+kubectl rollout restart deployment/istio-ingressgateway -n istio-ingress     # restart proxies after a profile change!
+colima ssh -- sudo sysctl -w fs.inotify.max_user_instances=512                # kind + istio-cni (persist in colima.yaml provision)
+helm install istio-cni istio/cni --version 1.32.0 -n istio-system -f platform/istio/cni-values.yaml --wait        # profile: ambient
+helm install ztunnel istio/ztunnel --version 1.32.0 -n istio-system -f platform/istio/ztunnel-values.yaml --wait   # profile: ambient, 50m/128Mi
+kubectl apply --server-side -k platform/gateway-api           # CRDs; istiod then creates GatewayClasses istio, istio-waypoint, istio-remote
+istioctl ztunnel-config workloads                             # PROTOCOL TCP = known but not captured
+```
+
+### 22.2 Migrate the namespace (order from the Istio docs)
+1. `allow-ambient.yaml`: NetworkPolicy allowing **TCP 15008** (HBONE) and probes from **169.254.7.127/32** (ambient SNATs kubelet probes to this address; default-deny would make every pod NotReady).
+2. Prepare L7 while still in sidecar mode (all in `deploy/overlays/local-istio/`):
+   - `waypoint.yaml`: `Gateway api-waypoint` (class `istio-waypoint`, listener HBONE 15008, label `istio.io/waypoint-for: service`)
+   - Services `api` + `api-preview` labelled `istio.io/use-waypoint: api-waypoint` (patch / file)
+   - `httproute-api.yaml` replaces the api VirtualService (VS in ambient = alpha; never mix VS + HTTPRoute on one service). Sidecars understand HTTPRoute too.
+   - DestinationRule: subsets removed (HTTPRoute uses one Service per version), outlier detection kept
+   - `authorizationpolicy-api-waypoint.yaml`: L7 rule via `targetRefs` (Services) → enforced by the waypoint
+   - `authorizationpolicy-api-from-waypoint.yaml`: L4 rule on api pods allowing `sa/api-waypoint` (behind a waypoint the destination sees the **waypoint's** identity)
+3. Switch: Namespace label `istio-injection: enabled` → `istio.io/dataplane-mode: ambient`, delete the old selector-based L7 api policy (ztunnel would turn it into a DENY), then restart all workloads:
+```bash
+kubectl rollout restart statefulset/postgres statefulset/mongo deployment/nginx -n bookstore
+kubectl argo rollouts restart api -n bookstore
+istioctl ztunnel-config workloads | grep bookstore    # app pods HBONE, waypoint TCP (it terminates HBONE itself)
+istioctl ztunnel-config services | grep bookstore     # api / api-preview → waypoint api-waypoint
+```
+Result: pods `1/1`, site 200, preview header works, Argo CD Synced/Healthy. With L7 policies, zero-downtime migration isn't possible (short gap during the restart).
+
+Two `Gateway` kinds now exist: `networking.istio.io` (edge `bookstore`) and `gateway.networking.k8s.io` (`api-waypoint`) → use `kubectl get gateways.gateway.networking.k8s.io`.
