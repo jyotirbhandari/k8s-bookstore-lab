@@ -12,3 +12,7 @@ spec:
   destination:
     server: https://kubernetes.default.svc  # this same cluster
     namespace: bookstore
+  syncPolicy:
+    automated:
+      selfHeal: true            # undo manual kubectl changes
+      prune: false              # don't delete objects removed from Git (yet)
