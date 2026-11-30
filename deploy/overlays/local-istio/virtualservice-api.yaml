@@ -6,13 +6,15 @@ spec:
   hosts:
   - api.bookstore.svc.cluster.local
   http:
+  - name: testers-to-preview
+    match:
+    - headers:
+        x-version:
+          exact: preview
+    route:
+    - destination:
+        host: api-preview.bookstore.svc.cluster.local
   - name: primary
     route:
     - destination:
         host: api.bookstore.svc.cluster.local
-        subset: stable
-      weight: 100
-    - destination:
-        host: api.bookstore.svc.cluster.local
-        subset: canary
-      weight: 0

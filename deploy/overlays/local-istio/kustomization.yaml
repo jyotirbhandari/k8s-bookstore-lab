@@ -16,6 +16,7 @@ resources:
 - destinationrule-api.yaml
 - virtualservice-api.yaml
 - analysistemplate-success-rate.yaml
+- service-api-preview.yaml
 patches:
 - target:
     kind: Namespace

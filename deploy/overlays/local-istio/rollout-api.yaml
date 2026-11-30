@@ -23,7 +23,7 @@ spec:
           containerPort: 8080
         env:
         - name: APP_VERSION
-          value: "3.0"                    # change this in Git → a new revision → canary
+          value: "5.0"                    # change this in Git → a new revision → canary
         - name: PGHOST
           value: postgres
         - name: PGUSER
@@ -75,26 +75,8 @@ spec:
             cpu: 300m
             memory: 256Mi
   strategy:
-    canary:
-      analysis:                         # runs in the background from step 1 until the end
-        templates:
-        - templateName: success-rate
-        startingStep: 1
-        args:
-        - name: service
-          value: api  
-      trafficRouting:
-        istio:
-          virtualService:
-            name: api
-            routes:
-            - primary                     # the VS route whose weights Rollouts controls
-          destinationRule:
-            name: api
-            stableSubsetName: stable
-            canarySubsetName: canary
-      steps:
-      - setWeight: 20                     # 20% of traffic to the new version
-      - pause: {duration: 1m}                         # wait until a human promotes (or aborts)
-      - setWeight: 50
-      - pause: {duration: 1m}
+    blueGreen:
+      activeService: api              # what users get (blue until promotion)
+      previewService: api-preview     # what testers get (green)
+      autoPromotionEnabled: false     # wait for a human to switch
+      scaleDownDelaySeconds: 60       # keep blue 60s after the switch: instant rollback window
