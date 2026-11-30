@@ -6,17 +6,13 @@ spec:
   hosts:
   - api.bookstore.svc.cluster.local
   http:
-  - name: testers-to-green            # rule 1: only requests with the header
-    match:
-    - headers:
-        x-version:
-          exact: v2
+  - name: primary
     route:
     - destination:
         host: api.bookstore.svc.cluster.local
-        subset: v2
-  - name: users                       # rule 2: everyone else (keep this LAST, no match = catch-all)
-    route:
+        subset: stable
+      weight: 100
     - destination:
         host: api.bookstore.svc.cluster.local
-        subset: v1                    # blue; the switch = change to v2
+        subset: canary
+      weight: 0

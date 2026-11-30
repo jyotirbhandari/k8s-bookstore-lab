@@ -1,32 +1,29 @@
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
-  name: api-v2                                  # ←
+  name: api
   labels:
     app: api
-    version: v2                                 # ←
 spec:
-  replicas: 1                                   # ← fixed (the HPA only scales "api" = v1)
+  # no "replicas": the HPA controls it
   selector:
     matchLabels:
       app: api
-      version: v2                               # ←
   template:
     metadata:
       labels:
         app: api
-        version: v2                             # ←
     spec:
-      serviceAccountName: api                   # same identity as v1 → AuthorizationPolicies allow it
+      serviceAccountName: api
       containers:
       - name: api
-        image: ghcr.io/jyotirbhandari/bookstore-api:sha-89ffae7   # ← full tag: the "images:" fix in ../local does NOT reach files in this overlay
+        image: ghcr.io/jyotirbhandari/bookstore-api:sha-89ffae7
         ports:
         - name: http
           containerPort: 8080
         env:
-        - name: APP_VERSION                     # ←
-          value: v2
+        - name: APP_VERSION
+          value: "1.0"                    # change this in Git → a new revision → canary
         - name: PGHOST
           value: postgres
         - name: PGUSER
@@ -77,3 +74,20 @@ spec:
           limits:
             cpu: 300m
             memory: 256Mi
+  strategy:
+    canary:
+      trafficRouting:
+        istio:
+          virtualService:
+            name: api
+            routes:
+            - primary                     # the VS route whose weights Rollouts controls
+          destinationRule:
+            name: api
+            stableSubsetName: stable
+            canarySubsetName: canary
+      steps:
+      - setWeight: 20                     # 20% of traffic to the new version
+      - pause: {}                         # wait until a human promotes (or aborts)
+      - setWeight: 50
+      - pause: {duration: 30s}

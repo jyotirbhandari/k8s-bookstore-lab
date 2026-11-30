@@ -12,7 +12,7 @@ resources:
 - authorizationpolicy-api.yaml
 - authorizationpolicy-postgres.yaml
 - authorizationpolicy-mongo.yaml
-- api-v2-deployment.yaml
+- rollout-api.yaml
 - destinationrule-api.yaml
 - virtualservice-api.yaml
 patches:
@@ -25,18 +25,23 @@ patches:
       value:
         istio-injection: enabled
 # existing api Deployment = v1
-- target:
+- patch: |-
+    $patch: delete
+    apiVersion: apps/v1
     kind: Deployment
+    metadata:
+      name: api
+      namespace: bookstore
+- target:
+    kind: HorizontalPodAutoscaler
     name: api
   patch: |-
-    - op: add
-      path: /spec/template/metadata/labels/version
-      value: v1
-    - op: add
-      path: /spec/template/spec/containers/0/env/-
+    - op: replace
+      path: /spec/scaleTargetRef
       value:
-        name: APP_VERSION
-        value: v1
+        apiVersion: argoproj.io/v1alpha1
+        kind: Rollout
+        name: api
 # front door changes from Traefik to the Istio gateway
 - target:
     kind: NetworkPolicy
