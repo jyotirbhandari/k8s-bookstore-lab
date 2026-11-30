@@ -1,0 +1,17 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: bookstore
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"      # create the project BEFORE the apps that use it
+spec:
+  description: Bookstore app (nginx, api, postgres, mongo)
+  sourceRepos:
+  - https://github.com/jyotirbhandari/k8s-bookstore-lab.git
+  destinations:
+  - server: https://kubernetes.default.svc
+    namespace: bookstore                    # may ONLY deploy into bookstore
+  clusterResourceWhitelist:                 # cluster-scoped kinds allowed (default: none)
+  - group: ""
+    kind: Namespace                         # the overlay includes the bookstore Namespace

@@ -4,7 +4,7 @@ metadata:
   name: bookstore
   namespace: argocd                       # Applications live in Argo CD's namespace
 spec:
-  project: default
+  project: bookstore
   source:
     repoURL: https://github.com/jyotirbhandari/k8s-bookstore-lab.git
     targetRevision: main

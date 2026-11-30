@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/jyotirbhandari/k8s-bookstore-lab.git
+    targetRevision: main
+    path: deploy/argocd/apps            # a plain folder of Application files
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd                   # Application objects live in argocd
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: true                       # remove an app file from Git → that Application is removed
