@@ -1144,3 +1144,26 @@ kubectl get applications,appprojects -n argocd
 - **Self-heal:** a `kubectl patch` is reverted within seconds (the controller watches the cluster); Git changes are polled every ~3 min. Repeated drift → growing self-heal **backoff**; a manual SYNC skips it. Emergency manual change = disable auto-sync first.
 - Objects created by hand (not from Git) are invisible to Argo CD (no tracking annotation).
 - Without the `resources-finalizer.argocd.argoproj.io` finalizer, deleting an Application leaves its resources running (orphaned).
+
+## 21. Argo Rollouts (progressive delivery)
+Argo Rollouts **v1.10.2** (chart 2.43.12), installed by Argo CD from `deploy/argocd/apps/argo-rollouts.yaml` (Helm chart as an Application source; `ServerSideApply=true` for the big CRDs). kubectl plugin: download `kubectl-argo-rollouts-darwin-arm64` v1.10.2 from the GitHub release, verify `shasum -a 256` against `argo-rollouts-checksums.txt`, move to `/usr/local/bin/kubectl-argo-rollouts` (Homebrew needed newer Xcode Command Line Tools).
+
+```bash
+kubectl argo rollouts get rollout api -n bookstore --watch
+kubectl port-forward -n argo-rollouts svc/argo-rollouts-dashboard 3100:3100     # http://localhost:3100
+kubectl argo rollouts promote api -n bookstore      # continue past a pause
+kubectl argo rollouts abort api -n bookstore        # back to 100% stable
+```
+`deploy/overlays/local-istio/`:
+| File | Role |
+|---|---|
+| `rollout-api.yaml` | Rollout `api` (replaces Deployments `api` + `api-v2`). New version = change image/env in Git. Steps: 20% → pause (manual) → 50% → 30s → 100% |
+| `virtualservice-api.yaml` | Route `primary`: subset `stable` 100 / `canary` 0. Rollouts edits the weights |
+| `destinationrule-api.yaml` | Subsets `stable` / `canary` (`app: api`); Rollouts adds `rollouts-pod-template-hash` to each |
+| `kustomization.yaml` | `$patch: delete` the base `api` Deployment; HPA `scaleTargetRef` → `Rollout/api` |
+
+`deploy/argocd/apps/bookstore.yaml`: `ignoreDifferences` on the VS weights and the DR `rollouts-pod-template-hash` label (otherwise Argo CD self-heal fights Rollouts), `RespectIgnoreDifferences=true` (enable only AFTER the VS/DR were migrated, or old live values get copied into the new structure), `prune: true` + `PruneLast=true` (old Deployments deleted only after the Rollout is healthy).
+
+- The first revision skips the steps (nothing to compare with) → straight to stable.
+- When idle, both subsets point to the same (stable) hash.
+- Gotcha: after `git mv`, `git commit` without `git add` commits only the rename. Run `git status` before every commit.
