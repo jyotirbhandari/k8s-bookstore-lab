@@ -530,6 +530,7 @@ Real problems we hit while building this, and how we found them.
 | Kiali `KIA0106 Service Account not found for this principal` on postgres/mongo AuthorizationPolicies | Kiali only knows SAs of workloads it sees running; `db-migrate`/`pg-backup` are Job-only SAs | `kubectl get sa db-migrate pg-backup -n bookstore`; `istioctl analyze` shows no issue | False positive; keep the principals (removing them breaks migrations/backups). Proof: `kubectl create job pg-backup-manual --from=cronjob/pg-backup` completes |
 | `istioctl analyze`: `IST0118` port name doesn't follow Istio convention | Istio picks the protocol from the port name prefix or `appProtocol`; otherwise it sniffs | `istioctl analyze -n bookstore` | `appProtocol: tcp` on the postgres/mongo Service ports |
 | `IST0103` pod missing the Istio proxy | Pod created before injection was enabled (e.g. old Completed Job pods) | `istioctl analyze` | Delete / recreate the pod |
+| Gateway API `Gateway` PROGRAMMED `False`, generated pod Pending | The generated pod can't start (here: hostPort 80 still held by the old gateway); or no address on kind if the Service stays `LoadBalancer` | `kubectl get pods -n istio-ingress -o wide`; `kubectl describe pod` | Free the port / set `service: spec: type: ClusterIP` in the `parametersRef` ConfigMap |
 | Ingress gateway restart hangs: new pod `Pending` forever, old pod keeps running (found 161 min later) | Gateway uses hostPort 80/443 on the only `ingress-ready` node; a default rolling update starts the new pod first, but the ports are still held by the old one. No error, just Pending | `kubectl get pods -n istio-ingress -o wide` | `strategy.rollingUpdate: {maxSurge: 0, maxUnavailable: 1}` in `platform/istio/ingress-gateway/deployment.yaml` (old pod stops first, short gap) |
 | Whole site 503 right after `helm upgrade istiod` with `profile: ambient`; gateway log `URX,UC upstream_reset_before_response_started{connection_termination}`, nothing in nginx's sidecar log; api→DB still fine | The (26h-old, stuck) gateway proxy started before the profile change; the new istiod sent it an nginx endpoint without `tlsMode: istio` → the gateway sent plain text → nginx STRICT cut it. Best explanation (proxy bootstrap metadata vs new control-plane config), not fully proven | `istioctl proxy-config endpoint <gw-pod> -n istio-ingress --cluster "outbound\|8080\|\|nginx.bookstore.svc.cluster.local" -o json \| grep tlsMode` (missing) | Restart the gateway (fresh proxy from the new istiod) → 200. Rule: after changing istiod's profile/mesh config, restart the proxies |
 | `istio-cni-node` CrashLoopBackOff on one node, exits after 1s; log `couldn't initialize inotify: too many open files` | All kind nodes share the Colima VM kernel; `fs.inotify.max_user_instances` is 128 and the control-plane node runs the most file watchers | `docker exec bookstore-control-plane sh -c 'crictl logs --tail 40 $(crictl ps -a --name install-cni -q \| head -1)'`; `colima ssh -- sysctl fs.inotify.max_user_instances` | `colima ssh -- sudo sysctl -w fs.inotify.max_user_instances=512`, delete the pod; persist via `provision: [{mode: system, script: sysctl -w fs.inotify.max_user_instances=512}]` in `~/.colima/default/colima.yaml`. A Helm `--wait` interrupted with Ctrl+C leaves the release `failed` → `helm upgrade` with the same values |
@@ -1288,3 +1289,22 @@ Two `Gateway` kinds now exist: `networking.istio.io` (edge `bookstore`) and `gat
 Kiali: lock icons on all edges (mTLS by ztunnel), `api-waypoint` node between nginx and api (two hops), green = HTTP edges, blue = TCP-only (api → postgres/mongo).
 
 **AnalysisTemplate fix:** `reporter="source"` → `reporter="waypoint"` (otherwise the query returns no data → every analysis fails → every release rolled back). When changing the mesh, re-check everything that reads its metrics (analysis, dashboards, alerts).
+
+### 22.4 Edge on Gateway API (replaces the hand-made Istio ingress gateway)
+| Object | Owner | File |
+|---|---|---|
+| `Gateway edge` (class `istio`, listener HTTP 80, `allowedRoutes` only from namespace `bookstore`) | platform | `platform/istio/edge-gateway/gateway.yaml` |
+| ConfigMap `edge-options` (`infrastructure.parametersRef`, strategic merge onto the generated objects): Service `ClusterIP`, nodeSelector `ingress-ready`, control-plane toleration, `containerPort 80 / hostPort 80`, `maxSurge: 0` | platform | `platform/istio/edge-gateway/configmap.yaml` |
+| `HTTPRoute bookstore` (`parentRefs: edge/istio-ingress`, host `bookstore.localhost`, → nginx:8080, `retry: {attempts: 2, codes: [502,503,504]}`) | app | `deploy/overlays/local-istio/httproute-edge.yaml` |
+
+istiod creates Deployment/Service/ServiceAccount **`edge-istio`** (`<gateway>-<class>`); the nginx AuthorizationPolicy now allows `cluster.local/ns/istio-ingress/sa/edge-istio`.
+
+```bash
+kubectl apply -k platform/istio/edge-gateway                     # pod Pending while the old gateway holds hostPort 80
+kubectl get httproute bookstore -n bookstore -o jsonpath='{range .status.parents[*].conditions[*]}{.type}={.status}{"\n"}{end}'
+kubectl delete deployment istio-ingressgateway -n istio-ingress  # swap (~10-20 s gap); NOT delete -k (it contained the namespace)
+kubectl get gateways.gateway.networking.k8s.io edge -n istio-ingress   # PROGRAMMED True
+```
+Removed: Istio `Gateway bookstore`, edge `VirtualService bookstore`, `platform/istio/ingress-gateway/` (namespace.yaml moved to edge-gateway), stale Argo CD ignoreDifferences (VS weights, DR hash).
+
+In ambient: **403** = denied by a waypoint (L7); **connection reset → 503 at the caller** = denied by ztunnel (L4, e.g. a missing principal on nginx's policy).
