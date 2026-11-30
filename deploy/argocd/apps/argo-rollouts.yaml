@@ -13,6 +13,10 @@ spec:
       valuesObject:
         controller:
           replicas: 1                       # lab: one controller is enough
+          trafficRouterPlugins:             # Gateway API support (HTTPRoute weights)
+          - name: argoproj-labs/gatewayAPI
+            location: https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi/releases/download/v0.18.0/gatewayapi-plugin-linux-arm64
+            sha256: bf1a49a6bc052d4f1ad68b347bd0c365895f3d10cbe95b04f0ec015a558bf44a   # checked: refuse a tampered download
         dashboard:
           enabled: true                     # small web UI to watch rollouts
   destination:
