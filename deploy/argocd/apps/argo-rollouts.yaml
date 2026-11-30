@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-rollouts
+  namespace: argocd
+spec:
+  project: default                          # platform component (cluster-wide CRDs/ClusterRoles); a "platform" project later
+  source:
+    repoURL: https://argoproj.github.io/argo-helm
+    chart: argo-rollouts                    # a Helm chart straight from the chart repo (no folder in our Git)
+    targetRevision: 2.43.12
+    helm:
+      valuesObject:
+        controller:
+          replicas: 1                       # lab: one controller is enough
+        dashboard:
+          enabled: true                     # small web UI to watch rollouts
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-rollouts
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: true
+    syncOptions:
+    - CreateNamespace=true                  # create argo-rollouts namespace if missing
+    - ServerSideApply=true                  # the Rollout CRDs are too big for client-side apply's annotation
