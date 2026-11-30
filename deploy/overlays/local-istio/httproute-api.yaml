@@ -9,10 +9,18 @@ spec:
     name: api
     port: 8080
   rules:
-  - backendRefs:                        # Argo Rollouts (Gateway API plugin) changes these weights
-    - name: api                         # stable
+  - matches:                            # written out: the API server adds this default anyway (keeps Argo CD in sync)
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:                        # Argo Rollouts (Gateway API plugin) changes these weights
+    - group: ""                         # defaults written out, same reason
+      kind: Service
+      name: api                         # stable
       port: 8080
       weight: 100
-    - name: api-canary                  # canary
+    - group: ""
+      kind: Service
+      name: api-canary                  # canary
       port: 8080
       weight: 0
