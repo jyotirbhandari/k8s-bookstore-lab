@@ -10,4 +10,6 @@ spec:
   rules:
   - from:
     - source:
-        principals: ["cluster.local/ns/istio-ingress/sa/istio-ingressgateway"]
+        principals:
+        - "cluster.local/ns/istio-ingress/sa/istio-ingressgateway"   # old gateway (removed in 3e-4)
+        - "cluster.local/ns/istio-ingress/sa/edge-istio"             # new Gateway API gateway

@@ -16,6 +16,7 @@ resources:
 - authorizationpolicy-api-from-waypoint.yaml
 - waypoint.yaml
 - httproute-api.yaml
+- httproute-edge.yaml
 - rollout-api.yaml
 - destinationrule-api.yaml
 - analysistemplate-success-rate.yaml

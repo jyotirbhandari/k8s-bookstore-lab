@@ -1,0 +1,22 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: istio-ingress
+spec:
+  gatewayClassName: istio                 # istiod creates Deployment/Service/SA "edge-istio"
+  infrastructure:
+    parametersRef:                        # customize the generated objects (see configmap.yaml)
+      group: ""
+      kind: ConfigMap
+      name: edge-options
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+    allowedRoutes:                        # only the bookstore namespace may attach routes
+      namespaces:
+        from: Selector
+        selector:
+          matchLabels:
+            kubernetes.io/metadata.name: bookstore
