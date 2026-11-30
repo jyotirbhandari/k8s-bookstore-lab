@@ -1,0 +1,14 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bookstore
+  namespace: argocd                       # Applications live in Argo CD's namespace
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/jyotirbhandari/k8s-bookstore-lab.git
+    targetRevision: main
+    path: deploy/overlays/local-istio     # Argo CD runs "kustomize build" on this folder
+  destination:
+    server: https://kubernetes.default.svc  # this same cluster
+    namespace: bookstore

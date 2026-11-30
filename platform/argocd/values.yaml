@@ -1,0 +1,7 @@
+dex:
+  enabled: false              # no SSO in the lab; log in as the built-in admin
+notifications:
+  enabled: false              # no Slack/email notifications in the lab
+configs:
+  params:
+    server.insecure: true     # serve plain HTTP; we reach it via kubectl port-forward (no TLS cert warnings)
