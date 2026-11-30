@@ -1,0 +1,1 @@
+profile: ambient                 # enable ambient redirection (pods/namespaces labelled istio.io/dataplane-mode=ambient)

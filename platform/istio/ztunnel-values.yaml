@@ -1,0 +1,5 @@
+profile: ambient                 # same profile as istiod and istio-cni
+resources:
+  requests:
+    cpu: 50m                     # default 200m
+    memory: 128Mi                # default 512Mi (sized for ~200k-pod clusters)
