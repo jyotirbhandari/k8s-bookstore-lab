@@ -4,17 +4,17 @@ metadata:
   name: success-rate
 spec:
   args:
-  - name: service                     # filled in by the Rollout ("api")
+  - name: service
   metrics:
   - name: success-rate
-    initialDelay: 30s                 # let canary traffic reach the 1m window first
-    interval: 20s                     # measure every 20s, for as long as the rollout runs
-    failureLimit: 1                   # 2 failed measurements → abort
+    initialDelay: 30s
+    interval: 20s
+    failureLimit: 1
     successCondition: result[0] >= 0.95
     provider:
       prometheus:
         address: http://prometheus.istio-system.svc:9090
         query: |
-          sum(rate(istio_requests_total{reporter="source", destination_service_name="{{args.service}}", response_code!~"5.."}[1m]))
+          sum(rate(istio_requests_total{reporter="waypoint", destination_service_name="{{args.service}}", response_code!~"5.."}[1m]))
           /
-          sum(rate(istio_requests_total{reporter="source", destination_service_name="{{args.service}}"}[1m]))
+          sum(rate(istio_requests_total{reporter="waypoint", destination_service_name="{{args.service}}"}[1m]))

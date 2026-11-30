@@ -1270,3 +1270,21 @@ istioctl ztunnel-config services | grep bookstore     # api / api-preview → wa
 Result: pods `1/1`, site 200, preview header works, Argo CD Synced/Healthy. With L7 policies, zero-downtime migration isn't possible (short gap during the restart).
 
 Two `Gateway` kinds now exist: `networking.istio.io` (edge `bookstore`) and `gateway.networking.k8s.io` (`api-waypoint`) → use `kubectl get gateways.gateway.networking.k8s.io`.
+
+### 22.3 Security and observability checks in ambient
+| Test (`tests/impostors.yaml`, pods without sidecars) | Result | Enforced by |
+|---|---|---|
+| SA `default` → `http://api:8080/api/books` | 403 `RBAC: access denied` | waypoint (L7 policy `api-waypoint`) |
+| SA `nginx` GET | 200 | waypoint |
+| SA `nginx` DELETE | 403 | waypoint |
+| SA `nginx` straight to the api **pod IP** (bypassing the waypoint) | `000`, ztunnel log `connection closed due to policy rejection: allow policies exist, but none allowed` | ztunnel (L4 policy `api-from-waypoint`: only `sa/api-waypoint`) |
+
+| Metric | Reporter in ambient |
+|---|---|
+| HTTP `istio_requests_total` for `api` / `api-preview` | **only** `reporter="waypoint"` (no `source`/`destination`) |
+| HTTP into `nginx` | `reporter="source"` from the edge gateway (nginx has no waypoint) |
+| TCP `istio_tcp_*` | ztunnel, **both** `reporter="source"` and `"destination"` with equal values → filter one or you double count |
+
+Kiali: lock icons on all edges (mTLS by ztunnel), `api-waypoint` node between nginx and api (two hops), green = HTTP edges, blue = TCP-only (api → postgres/mongo).
+
+**AnalysisTemplate fix:** `reporter="source"` → `reporter="waypoint"` (otherwise the query returns no data → every analysis fails → every release rolled back). When changing the mesh, re-check everything that reads its metrics (analysis, dashboards, alerts).
