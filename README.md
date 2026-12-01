@@ -602,13 +602,13 @@ Real problems we hit while building this, and how we found them.
 - [x] Secrets out of `kustomization.yaml` (fresh-clone build test: BUILD OK for both overlays)
 
 **Local cluster (Colima + kind)**
-- [ ] Stage 1: kind (multi-node) + **Calico** + metrics-server + ingress + Bookstore
+- [x] Stage 1: kind (multi-node) + **Calico** + metrics-server + ingress + Bookstore
   - [x] kind cluster `bookstore` (2 nodes, Kubernetes v1.37) on Colima
   - [x] Calico v3.33.1 (Tigera operator); nodes Ready
   - [x] metrics-server 3.14.0 (`kubectl top` works)
   - [x] Traefik 43.0.0 (ingress controller; ingress-nginx is retired)
   - [x] Bookstore via `deploy/overlays/local` → http://bookstore.localhost (books from local Postgres)
-- [ ] Stage 2: **Istio sidecar mode** (Calico stays)
+- [x] Stage 2: **Istio sidecar mode** (Calico stays) (tag `stage2-sidecar-final`)
   - [x] 2a concepts: istiod, Envoy sidecars, injection, CRDs, Linux namespaces vs K8s namespaces
   - [x] 2b install Istio 1.32.0 (Helm: base → istiod; istioctl 1.32.0 for debugging); gateway comes in 2d (Traefik holds ports 80/443 until then)
   - [x] 2c sidecar injection on `bookstore` → pods 2/2 (`overlays/local-istio`)
@@ -620,13 +620,23 @@ Real problems we hit while building this, and how we found them.
   - [x] 2g-4 fault injection (abort, delay), timeouts, retries
   - [x] 2g-5 outlier detection (FAIL_RATE bad release) → **Stage 2 core done**
   - [ ] 2h optional: gateway TLS, egress/ServiceEntry, Gateway API in sidecar mode, Istio CNI, revision upgrades; tracing (header propagation)
-- [ ] Stage 2.5: **GitOps + progressive delivery**
+- [x] Stage 2.5: **GitOps + progressive delivery**
   - [x] Argo CD 3.6.3: root app-of-apps, AppProject bookstore, bookstore app (auto-sync, self-heal)
   - [x] Argo Rollouts 1.10.2: `Rollout` replaces the api Deployments; Git-driven canary (manual promote), Prometheus analysis → auto-promote (3.0) and auto-abort (4.0 FAIL_RATE) + `git revert`
   - [x] 2.5g blue-green with Rollouts (preview Service + header routing, manual promote)
-  - [ ] Extras: migrate PreSync hook, platform AppProject, admission policy + RBAC
-- [ ] Stage 3: **Istio ambient mode** (sidecar → ztunnel + waypoint); Gateway API `HTTPRoute`; Argo Rollouts via its Gateway API plugin
-- [ ] Stage 4: **Cilium** (eBPF) + Hubble; compare with Istio
+  - [x] platform AppProject (Stage 4a)
+  - [ ] Extras: migrate PreSync hook, admission policy + RBAC, blue-green prePromotionAnalysis
+- [x] Stage 3: **Istio ambient mode** (sidecar → ztunnel + waypoint); Gateway API `HTTPRoute`; Argo Rollouts via its Gateway API plugin (§22; tags `stage3-*`)
+- [x] Stage 4: **Cilium** (eBPF) + Hubble, by **cluster blue-green** (§23–24; tag `stage4-cilium`)
+  - [x] 4a whole platform in Argo CD (sync waves, adoption without restarts, `platform` project)
+  - [x] 4b concepts + benchmark baseline (`benchmarks/`)
+  - [x] 4c Colima 11 GiB, cluster `bookstore2` (no kube-proxy), Cilium 1.20.5 (Istio-compatible values)
+  - [x] 4d bootstrap from Git (Argo CD + root app; new Vault init; same passwords)
+  - [x] 4e write freeze (Istio DENY) + Postgres/Mongo migration (identical data)
+  - [x] 4f LB container in front, cut-over (~1–3 s gap), writes on the new cluster, Cilium benchmark
+  - [x] 4g Hubble vs Kiali (NetworkPolicy drop vs ztunnel AuthZ), old cluster deleted
+  - [ ] Optional: health-gated waves + `retry` in Applications, CiliumNetworkPolicy (L7/DNS) demo, restrict 15008 by source
+- [ ] Next (JD gaps): Loki + OpenTelemetry tracing + SLO alerting; Trivy/cosign/Kyverno/kube-bench; Terraform + Ansible; multi-cluster mesh; cluster ops (PDBs, quotas/RBAC, upgrades); Kafka (Strimzi)
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
 - [x] Dedicated ServiceAccount per component (`api`, `nginx`, `postgres`, `mongo`, `db-migrate`, `pg-backup`) + `automountServiceAccountToken: false`
 
@@ -1355,7 +1365,7 @@ Lessons:
 - `RespectIgnoreDifferences` + an ignored field **inside** a list whose structure changes = Argo CD keeps the old live list ("successfully synced" but nothing changed). Fix once with `kubectl apply -f` of the Git file, or change structure before enabling the option.
 - Server-filled defaults (HTTPRoute `matches`, backendRef `group`/`kind`) + `RespectIgnoreDifferences` → endless OutOfSync. Write the defaults in Git (or use Argo CD server-side diff).
 
-Checkpoint tags: `stage2-sidecar-final` (sidecar, blue-green), `stage3-ambient` (ambient, blue-green, Istio edge), `stage3-ambient-gateway-api` (ambient, blue-green, Gateway API edge), `stage3-ambient-rollouts-canary` (ambient, canary via plugin).
+Checkpoint tags: `stage2-sidecar-final` (sidecar, blue-green), `stage3-ambient` (ambient, blue-green, Istio edge), `stage3-ambient-gateway-api` (ambient, blue-green, Gateway API edge), `stage3-ambient-rollouts-canary` (ambient, canary via plugin), `stage4a-platform-gitops` (Calico, whole platform in Argo CD), `stage4-cilium` (Cilium + Istio ambient, built from Git).
 
 ## 23. Stage 4a: the whole platform in Argo CD (GitOps for the cluster itself)
 Goal: a **new** cluster builds itself from Git. Before this, only the app and Argo Rollouts were in Argo CD; Istio, Vault, ESO, metrics-server, the edge gateway and the addons were `helm install` / `kubectl apply` by hand.
@@ -1510,3 +1520,23 @@ Lessons:
 - Hubble = network view (every attempt, drops and the reason, by Cilium identity); Kiali/Istio = mesh view (service names, mTLS, HTTP codes) but only for traffic that reached a proxy. Hubble is part of Cilium (any mesh on top), not of Istio; Calico's equivalent is Goldmane + Whisker.
 - In ambient, mesh traffic arrives on **15008**, so Kubernetes NetworkPolicy port rules (5432) no longer apply to it: `allow-ambient` lets 15008 through and **Istio AuthorizationPolicy** (by SA identity) is the real L4 guard. NetworkPolicy still guards everything **outside** the mesh. Defence in depth = both (optionally restrict 15008 by source namespace).
 - Hubble can't see HTTP inside HBONE (encrypted by ztunnel); L7 visibility comes from the waypoint.
+
+### 24.8 Stage 4 summary and rebuild from scratch
+What changed vs Stage 3: CNI Calico → **Cilium 1.20.5**, **no kube-proxy** (eBPF Service routing), Hubble; everything else (Istio ambient, Gateway API edge, Argo CD, Rollouts, Vault/ESO, app) unchanged and deployed from the same Git. Old cluster `bookstore` deleted 2026-12-01 (`platform/kind/cluster.yaml` + tags still recreate it).
+
+Rebuild `bookstore2` from zero (tag `stage4-cilium`):
+1. Colima 6 CPU / ≥ 8 GiB, inotify provision (§24.1).
+2. `kind create cluster --config platform/kind/cluster-cilium.yaml`; `kubectl config set-context kind-bookstore2 --namespace bookstore`.
+3. Cilium: `helm install cilium cilium/cilium --version 1.20.5 -n kube-system --kube-context kind-bookstore2 -f platform/cilium/values.yaml`.
+4. Argo CD + `kubectl --context kind-bookstore2 apply -f deploy/argocd/root.yaml` (waves; first boot retries itself, see §24.4).
+5. Vault: init (own key file) → unseal → `vault login` → `configure.sh` (current context!) → `vault kv put` the two secrets.
+6. Data: restore dumps (`psql` / `mongorestore --drop --archive`, §24.5) or run the migrate Job (`kubectl apply -k deploy/overlays/local/migrate` adjusted) for an empty start.
+7. Front door: `edge-lb` container on :80 (§24.6) or use http://bookstore.localhost:8081 directly.
+8. After any Colima restart: unseal Vault, recreate bookstore pods (§21.1).
+
+| Manual (by design) | Why |
+|---|---|
+| Colima/kind, Cilium | no pod network = nothing else can run |
+| Argo CD + root app | chicken and egg |
+| Vault init/unseal + secret values | keys and passwords never in Git |
+| Data restore | data isn't configuration |
