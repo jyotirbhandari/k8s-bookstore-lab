@@ -1345,3 +1345,49 @@ Lessons:
 - Server-filled defaults (HTTPRoute `matches`, backendRef `group`/`kind`) + `RespectIgnoreDifferences` → endless OutOfSync. Write the defaults in Git (or use Argo CD server-side diff).
 
 Checkpoint tags: `stage2-sidecar-final` (sidecar, blue-green), `stage3-ambient` (ambient, blue-green, Istio edge), `stage3-ambient-gateway-api` (ambient, blue-green, Gateway API edge), `stage3-ambient-rollouts-canary` (ambient, canary via plugin).
+
+## 23. Stage 4a: the whole platform in Argo CD (GitOps for the cluster itself)
+Goal: a **new** cluster builds itself from Git. Before this, only the app and Argo Rollouts were in Argo CD; Istio, Vault, ESO, metrics-server, the edge gateway and the addons were `helm install` / `kubectl apply` by hand.
+
+### 23.1 What stays manual (on purpose)
+| Step | Why it can't be in Argo CD |
+|---|---|
+| CNI (Calico now, Cilium in Stage 4) | No pod network → Argo CD itself can't run |
+| Argo CD (`helm install … -f platform/argocd/values.yaml`) + `kubectl apply -f deploy/argocd/root.yaml` | Chicken and egg |
+| Vault `operator init` / `unseal` + loading secrets (`platform/vault/configure.sh`) | Unseal key and passwords must never be in Git |
+
+### 23.2 Applications and sync waves (`deploy/argocd/apps/`)
+Root creates the Applications in wave order and waits until each wave is Healthy (lower first; same wave = parallel; no annotation = 0).
+
+| Wave | Applications | Why this position |
+|---|---|---|
+| -1 | AppProjects `platform`, `bookstore` | Apps reference their project |
+| -2 | `gateway-api` (v1.7.0 CRDs), `istio-base` (Istio CRDs + validation webhook) | The "words" (CRDs) everything else uses |
+| -1 | `istiod`, `istio-cni`, `ztunnel`, `metrics-server`, `argo-rollouts`, `vault`, `external-secrets` | The controllers that act on those words |
+| 0 | `edge-gateway`, `observability` (Prometheus/Kiali/Grafana), `cluster-secret-store` | Objects that need CRDs **and** a running controller (a Gateway with no istiod stays unprogrammed) |
+| 1 | `bookstore` | Needs everything above |
+
+Project `platform`: any namespace, any cluster-scoped kind, but only six sources (our repo, Istio, argo-helm, HashiCorp, ESO, metrics-server chart repos). Helm charts use **multi-source** Applications: chart from its repo + `$values/platform/...-values.yaml` from ours (`ref: values`), so the values files stay the single source.
+
+Sync policy for platform apps: `automated: {selfHeal: true, prune: false}`: Argo CD updates and repairs, but never deletes platform objects by itself (a CRD removed by a bad merge would delete every object of that kind cluster-wide).
+
+### 23.3 Ignore rules (fields other controllers own)
+| App | Object | Ignored | Owner |
+|---|---|---|---|
+| istio-base | ValidatingWebhookConfiguration `istiod-default-validator` | `caBundle`, `failurePolicy` (shipped `Ignore`, istiod sets `Fail`) | istiod |
+| istiod | `istio-sidecar-injector`, `istio-validator-istio-system` | `caBundle` (+ `failurePolicy`) | istiod |
+| external-secrets | Secret `external-secrets-webhook` | `/data` (TLS certs) | ESO cert-controller |
+| external-secrets | both ValidatingWebhookConfigurations | `caBundle` | ESO cert-controller |
+
+All with `RespectIgnoreDifferences=true`, so a sync never writes the shipped values back (a missing caBundle with `failurePolicy: Fail` would reject every create/update of those kinds).
+
+### 23.4 Adopting existing Helm installs (no restarts)
+1. Application with the **same chart, version, release name and values** as the `helm install`, **without** `automated`.
+2. Check the DIFF: only `argocd.argoproj.io/tracking-id` expected. A pod-template diff = a restart → fix values first.
+3. Record pod names/ages, sync by hand (`kubectl patch application <app> -n argocd --type merge -p '{"operation":{"initiatedBy":{"username":"admin"},"sync":{}}}'` = the UI's SYNC button), compare ages.
+4. Then enable `automated`. From now on: **no `helm upgrade`/`helm uninstall`** for these (the Helm release records are stale; uninstall would delete live objects Argo CD manages). Change versions/values in Git.
+
+Results: no pod restarted except `edge-istio` (once: Istio copies the Gateway's tracking-id annotation into the generated pod template, see troubleshooting). Vault stayed unsealed: its StatefulSet uses `updateStrategy: OnDelete`, so even a template change can't restart vault-0.
+
+### 23.5 Vault sealing in one paragraph
+Vault keeps its master key only in RAM; every vault-0 restart = **sealed** until someone unseals with the unseal key (ours: `~/k8s-bookstore-lab-backups/vault-init.json`, never in Git). Sealed Vault does not break a running app: the Kubernetes Secrets are ESO's copies; ESO just shows `SecretSyncedError` at the next refresh. A **fresh** cluster has no copies → DB/API pods `CreateContainerConfigError` until Vault is initialised, unsealed and loaded. Production: KMS auto-unseal (e.g. `seal "awskms"`) + 3-node Raft HA, or a managed store (AWS Secrets Manager) behind the same ESO with a different ClusterSecretStore provider.

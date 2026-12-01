@@ -22,6 +22,9 @@ spec:
     server: https://kubernetes.default.svc
     namespace: vault
   syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false                          # never auto-delete platform objects
     syncOptions:
     - ServerSideApply=true
     - CreateNamespace=true                  # fresh cluster: create the vault namespace

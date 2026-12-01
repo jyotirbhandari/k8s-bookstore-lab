@@ -14,5 +14,8 @@ spec:
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false                          # never auto-delete platform objects
     syncOptions:
     - ServerSideApply=true

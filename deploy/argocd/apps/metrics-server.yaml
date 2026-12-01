@@ -22,5 +22,8 @@ spec:
     server: https://kubernetes.default.svc
     namespace: kube-system
   syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false                          # never auto-delete platform objects
     syncOptions:
     - ServerSideApply=true
