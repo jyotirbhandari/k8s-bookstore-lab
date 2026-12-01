@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: edge-gateway
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"       # after istiod (-1) and the Gateway API CRDs (-2)
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/jyotirbhandari/k8s-bookstore-lab.git
+    targetRevision: main
+    path: platform/istio/edge-gateway       # Namespace + ConfigMap + Gateway "edge"
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true
