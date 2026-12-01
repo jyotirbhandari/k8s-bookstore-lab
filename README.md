@@ -1490,3 +1490,23 @@ Result: whole path works on Cilium without kube-proxy (`curl http://bookstore.lo
 
 ### 24.5 Data migration
 1. **Write freeze on the old cluster only** (`deploy/migration/write-freeze.yaml`, not in any kustomization, applied by hand with `--context kind-bookstore`): an Istio `DENY` policy on the api waypoint for every method except GET/HEAD/OPTIONS. Result: POST 201 → **403** (waypoint), GET 200. Both clusters follow the same Git branch, so a cluster-specific temporary change can't go through Git; Argo CD ignores objects it doesn't track. (Istio warns that HTTP-only DENY rules also hit plain-TCP ports in scope; add `ports` to be explicit.)
+
+### 24.6 Cut-over (cluster blue-green)
+`platform/edge-lb/nginx.conf`: an nginx container on Docker's `kind` network = the lab's cloud load balancer (`upstream bookstore2-control-plane:80`, `proxy_set_header Host $host`). Tested first on :8082, then:
+```bash
+docker create --name edge-lb --network kind --restart unless-stopped -p 80:80 nginx:1.30.8-alpine
+docker cp platform/edge-lb/nginx.conf edge-lb:/etc/nginx/conf.d/default.conf
+docker stop bookstore-control-plane bookstore-worker && docker start edge-lb    # the switch
+```
+Measured with a 0.2 s curl loop: **2 × `000`** (~1–3 s) then 200 from the new cluster. The gap exists only because the old cluster's node owned host port 80 directly; with an LB in front from day one the switch is a config change (zero downtime). Rollback: `docker stop edge-lb && docker start bookstore-control-plane bookstore-worker`, then unseal the old Vault and recreate the bookstore pods (§21.1). After the switch: POST 201 (no freeze on the new cluster), all 14 apps Synced/Healthy.
+
+### 24.7 Hubble vs Kiali (who sees what)
+| Test | Client sees | Hubble (Cilium, kernel) | Istio (ztunnel log / Kiali) |
+|---|---|---|---|
+| `bench/intruder` (not in the mesh) → postgres:5432 (`tests/intruder.yaml`) | hang, curl exit 28 | `bench/intruder → bookstore/postgres-0:5432 … policy-verdict:none INGRESS DENIED` / `Policy denied DROPPED (TCP Flags: SYN)`; red edge in Hubble UI | **nothing** (packet dropped before any proxy) |
+| `bookstore/impostor-default` (ambient, SA `default`) → postgres:5432 (`tests/impostors.yaml`) | curl exit 0 but 0 bytes (the local ztunnel accepted, then the tunnel was refused) | `impostor-default → postgres-0:15008 … FORWARDED`: only encrypted HBONE, port 15008, not 5432 | ztunnel: `src.identity=…/sa/default … dst.identity=…/sa/postgres … connection closed due to policy rejection: allow policies exist, but none allowed` (outbound side: `401 Unauthorized`) |
+
+Lessons:
+- Hubble = network view (every attempt, drops and the reason, by Cilium identity); Kiali/Istio = mesh view (service names, mTLS, HTTP codes) but only for traffic that reached a proxy. Hubble is part of Cilium (any mesh on top), not of Istio; Calico's equivalent is Goldmane + Whisker.
+- In ambient, mesh traffic arrives on **15008**, so Kubernetes NetworkPolicy port rules (5432) no longer apply to it: `allow-ambient` lets 15008 through and **Istio AuthorizationPolicy** (by SA identity) is the real L4 guard. NetworkPolicy still guards everything **outside** the mesh. Defence in depth = both (optionally restrict 15008 by source namespace).
+- Hubble can't see HTTP inside HBONE (encrypted by ztunnel); L7 visibility comes from the waypoint.

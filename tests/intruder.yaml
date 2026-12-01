@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: intruder
+  namespace: bench                       # NOT ambient, NOT allowed by any bookstore NetworkPolicy
+spec:
+  containers:
+  - name: curl
+    image: curlimages/curl:8.11.1
+    command: ["sleep", "3600"]
