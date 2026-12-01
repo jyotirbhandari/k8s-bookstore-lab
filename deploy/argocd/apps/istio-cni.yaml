@@ -27,3 +27,4 @@ spec:
       prune: false
     syncOptions:
     - ServerSideApply=true
+    - CreateNamespace=true                  # fresh cluster: create istio-system

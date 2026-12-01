@@ -32,3 +32,4 @@ spec:
     syncOptions:
     - ServerSideApply=true
     - RespectIgnoreDifferences=true         # don't overwrite istiod's runtime values on sync
+    - CreateNamespace=true                  # fresh cluster: create istio-system

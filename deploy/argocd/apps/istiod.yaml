@@ -40,3 +40,4 @@ spec:
     syncOptions:
     - ServerSideApply=true
     - RespectIgnoreDifferences=true
+    - CreateNamespace=true                  # fresh cluster: create istio-system
