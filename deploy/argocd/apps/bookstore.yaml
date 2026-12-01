@@ -3,6 +3,8 @@ kind: Application
 metadata:
   name: bookstore
   namespace: argocd                       # Applications live in Argo CD's namespace
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   project: bookstore
   source:
