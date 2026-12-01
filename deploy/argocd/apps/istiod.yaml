@@ -34,6 +34,9 @@ spec:
     - .webhooks[]?.clientConfig.caBundle
     - .webhooks[]?.failurePolicy
   syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false
     syncOptions:
     - ServerSideApply=true
     - RespectIgnoreDifferences=true
