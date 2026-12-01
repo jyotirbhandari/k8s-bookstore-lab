@@ -5,6 +5,7 @@ set -euo pipefail
 LABEL=${1:?usage: benchmarks/run.sh <label>}
 CLUSTER=$(kubectl config current-context | sed 's/^kind-//')
 TARGET=http://edge-istio.istio-ingress/api/books
+SITE=${SITE:-http://bookstore.localhost}            # override: SITE=http://bookstore.localhost:8081
 OUT=benchmarks/results/${LABEL}-$(date +%Y%m%d-%H%M).txt
 mkdir -p benchmarks/results
 exec > >(tee "$OUT") 2>&1
@@ -18,7 +19,7 @@ kubectl get pods -A --no-headers | grep -E "calico-node|cilium" || true
 kubectl get hpa -n bookstore
 
 echo; echo "=== 2. Latency from the Mac (200 sequential requests, seconds)"
-for i in $(seq 200); do curl -s -o /dev/null -w '%{time_total}\n' http://bookstore.localhost/api/books; done | sort -n |
+for i in $(seq 200); do curl -s -o /dev/null -w '%{time_total}\n' "$SITE/api/books"; done | sort -n |
   awk '{a[NR]=$1; s+=$1} END {printf "avg %.4f  p50 %.4f  p95 %.4f  p99 %.4f  max %.4f\n", s/NR, a[int(NR*0.50)], a[int(NR*0.95)], a[int(NR*0.99)], a[NR]}'
 
 echo; echo "=== 3. In-cluster latency (fortio, 4 connections, 50 req/s, 60s)"

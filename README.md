@@ -1408,13 +1408,15 @@ Vault keeps its master key only in RAM; every vault-0 restart = **sealed** until
 
 | Metric | Calico + kube-proxy + Istio ambient (2026-12-01) | Cilium + Istio ambient |
 |---|---|---|
-| Colima | 6 CPU / 8 GiB, 2 kind nodes, k8s 1.37.0 | |
-| Mac → site, 200 sequential (avg / p50 / p95 / p99) | 4.4 / 4.0 / 7.5 / 10.7 ms | |
-| In-cluster 50 req/s, 60 s (p50 / p90 / p99) | 3.6 / 5.9 / 12.3 ms, 100 % 200 | |
-| Max throughput, 8 conns, 30 s | 644 req/s (p50 2.8 ms, p99 94 ms), HPA 1 → 2 | |
-| Packet-rule lines per node (iptables / nft) | control-plane 542 / 980, worker 1725 / 2645 | |
-| Networking agents (CPU / RAM) | calico-node 2 × (25m / ~100 Mi) + kube-controllers 97 Mi + apiserver 2 × ~55 Mi + goldmane 39 Mi + tigera-operator 115 Mi; plus kube-proxy | |
-| Pod start (create → Ready, image cached) | 0.66–0.74 s | |
+| Colima | 6 CPU / 8 GiB, 2 kind nodes, k8s 1.37.0 | 6 CPU / 11 GiB (old cluster stopped), 2 kind nodes, k8s 1.37.0, Cilium 1.20.5, no kube-proxy |
+| Mac → site, 200 sequential (avg / p50 / p95 / p99) | 4.4 / 4.0 / 7.5 / 10.7 ms | 3.8 / 3.5 / 4.9 / 9.3 ms (`SITE=…:8081`, straight to the node) |
+| In-cluster 50 req/s, 60 s (p50 / p90 / p99) | 3.6 / 5.9 / 12.3 ms, 100 % 200 | 3.6 / 5.8 / 12.1 ms, 100 % 200 |
+| Max throughput, 8 conns, 30 s | 644 req/s (p50 2.8 ms, p99 94 ms), HPA 1 → 2 | 561 req/s (p50 4.1 ms, p99 99 ms), HPA 1 → 3 (api CPU 228 %) |
+| Packet-rule lines per node (iptables / nft) | control-plane 542 / 980, worker 1725 / 2645 | **92 / 174 on both nodes** (Service routing in eBPF maps; what's left is masquerade + Istio) |
+| Networking agents (CPU / RAM) | calico-node 2 × (25m / ~100 Mi) + kube-controllers 97 Mi + apiserver 2 × ~55 Mi + goldmane 39 Mi + tigera-operator 115 Mi (≈ 600 Mi); plus kube-proxy | cilium agent 2 × (36–66m / 242–288 Mi) + operator 66 Mi (≈ 600 Mi) + cilium-envoy ×2 + hubble-relay/ui (below the top-25 cut) |
+| Pod start (create → Ready, image cached) | 0.66–0.74 s | 0.65–0.79 s |
+
+Reading it (one run each, a laptop, so ±10–15 % is noise): latency is the same in-cluster (the mesh hops dominate) and slightly better from the Mac; throughput is limited by the single Node.js api pod (CPU 228 %, HPA scaling during the test), not the network; the clear difference is **~95 % fewer packet rules** (O(1) eBPF map lookups instead of iptables chains that grow with every Service); agent memory is similar to Calico's, and Hubble + cilium-envoy add more. Cilium's gains show at scale (thousands of Services/policies) and in visibility (Hubble), not on a 2-node lab.
 
 ## 24. Stage 4: second cluster with Cilium (cluster blue-green)
 Plan: build `bookstore2` (Cilium, no kube-proxy, Istio ambient) next to `bookstore` (Calico), let Argo CD deploy the same repo, migrate the data, switch traffic, delete the old cluster.
