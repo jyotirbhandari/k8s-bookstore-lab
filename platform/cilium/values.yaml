@@ -1,0 +1,18 @@
+kubeProxyReplacement: true                # no kube-proxy: eBPF does Service load-balancing
+k8sServiceHost: bookstore2-control-plane  # API server address (Cilium can't use the Service IP it provides itself)
+k8sServicePort: 6443
+ipam:
+  mode: kubernetes                        # use the podSubnet from the kind config (10.245.0.0/16)
+cni:
+  exclusive: false                        # keep istio-cni's chained config (ambient)
+socketLB:
+  hostNamespaceOnly: true                 # let ztunnel see Service traffic from pods (Istio)
+bpf:
+  masquerade: false                       # eBPF masquerade not supported with Istio ambient
+operator:
+  replicas: 1                             # lab: one operator is enough
+hubble:
+  relay:
+    enabled: true                         # cluster-wide flow API
+  ui:
+    enabled: true                         # web UI for flows

@@ -1415,3 +1415,46 @@ Vault keeps its master key only in RAM; every vault-0 restart = **sealed** until
 | Packet-rule lines per node (iptables / nft) | control-plane 542 / 980, worker 1725 / 2645 | |
 | Networking agents (CPU / RAM) | calico-node 2 × (25m / ~100 Mi) + kube-controllers 97 Mi + apiserver 2 × ~55 Mi + goldmane 39 Mi + tigera-operator 115 Mi; plus kube-proxy | |
 | Pod start (create → Ready, image cached) | 0.66–0.74 s | |
+
+## 24. Stage 4: second cluster with Cilium (cluster blue-green)
+Plan: build `bookstore2` (Cilium, no kube-proxy, Istio ambient) next to `bookstore` (Calico), let Argo CD deploy the same repo, migrate the data, switch traffic, delete the old cluster.
+
+### 24.1 Colima for two clusters
+`colima start --cpu 6 --memory 11 --disk 100` and in `~/.colima/default/colima.yaml`:
+```yaml
+provision:
+  - mode: system
+    script: sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=524288
+```
+Edit that file with exact commands and validate it (`python3 -c "import yaml; yaml.safe_load(open('$HOME/.colima/default/colima.yaml'))"`): on a YAML error Colima silently rewrites it with defaults (see troubleshooting).
+
+### 24.2 Cluster `bookstore2` (`platform/kind/cluster-cilium.yaml`)
+`kind create cluster --config platform/kind/cluster-cilium.yaml` (switches the current context to `kind-bookstore2`; always pass `--context` / `--kube-context` from now on).
+
+| Setting | Value | Why |
+|---|---|---|
+| `kubeProxyMode` | `none` | Cilium eBPF replaces kube-proxy |
+| `disableDefaultCNI` | `true` | Cilium installed by Helm |
+| pod / service subnet | 10.245.0.0/16 / 10.97.0.0/16 | no overlap with `bookstore` (multi-cluster later) |
+| Mac ports | 8081 → 80, 8444 → 443 | 80/443 belong to the old cluster; 8080 is used by the Argo CD port-forward |
+
+Before Cilium: nodes `NotReady`, no kube-proxy pods, coredns `Pending` (static control-plane pods run on the host network).
+
+### 24.3 Cilium 1.20.5 (`platform/cilium/values.yaml`)
+```bash
+helm repo add cilium https://helm.cilium.io && helm repo update cilium
+helm install cilium cilium/cilium --version 1.20.5 -n kube-system --kube-context kind-bookstore2 -f platform/cilium/values.yaml
+kubectl --context kind-bookstore2 exec -n kube-system ds/cilium -- cilium-dbg status
+```
+| Value | Why (source) |
+|---|---|
+| `kubeProxyReplacement: true` + `k8sServiceHost: bookstore2-control-plane`, `k8sServicePort: 6443` | no kube-proxy; Cilium must reach the API server directly because it is the thing that makes Service IPs work |
+| `ipam.mode: kubernetes` | use the kind podSubnet (per-node /24); default cluster-pool would use 10.0.0.0/8 |
+| `cni.exclusive: false` | otherwise Cilium deletes istio-cni's chained config (Istio + Cilium docs) |
+| `socketLB.hostNamespaceOnly: true` | otherwise Cilium translates Service IP → pod IP inside the app's socket, before ztunnel sees it (Cilium "Integration with Istio") |
+| `bpf.masquerade: false` | eBPF masquerade not supported with ambient (Istio platform prerequisites) |
+| `operator.replicas: 1`, Hubble relay + UI | lab size; flow visibility |
+
+Cilium's docs call "keep kube-proxy" the recommended Istio setup; full replacement with the two settings above is the supported alternative (chosen here). Istio also notes: with Cilium, a default-deny policy can block kubelet probes SNAT-ed from `169.254.7.127`; the fix is a `CiliumClusterwideNetworkPolicy` (`allow-ambient-hostprobes`).
+
+Healthy status: `KubeProxyReplacement: True`, `CNI Config file: … 05-cilium.conflist`, `IPAM … 10.245.0.0/24`, `Routing: Tunnel [vxlan]`, `Masquerading: IPTables`, `Hubble: Ok`, `Cluster health: 2/2 reachable`. Image pull on first install takes a few minutes per node (`Init:0/6`, `PodInitializing`).
