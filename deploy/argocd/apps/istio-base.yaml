@@ -1,0 +1,31 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: istio-base
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"      # Istio CRDs + validation webhook first
+spec:
+  project: platform
+  source:
+    repoURL: https://blob.istio.io/istio-release/charts
+    chart: base
+    targetRevision: 1.32.0                  # SAME version as installed (adoption, not upgrade)
+    helm:
+      releaseName: istio-base               # same name as the helm install (labels match)
+      valuesObject:
+        defaultRevision: default            # same as --set defaultRevision=default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: istio-system
+  ignoreDifferences:
+  - group: admissionregistration.k8s.io
+    kind: ValidatingWebhookConfiguration
+    name: istiod-default-validator
+    jqPathExpressions:
+    - .webhooks[]?.clientConfig.caBundle    # istiod injects its CA at runtime
+    - .webhooks[]?.failurePolicy            # istiod switches Ignore → Fail when ready
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true
+    - RespectIgnoreDifferences=true         # don't overwrite istiod's runtime values on sync

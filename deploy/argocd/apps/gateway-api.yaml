@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gateway-api
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"      # CRDs first: everything else uses them
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/jyotirbhandari/k8s-bookstore-lab.git
+    targetRevision: main
+    path: platform/gateway-api              # kustomization → v1.7.0 standard-install.yaml
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true                  # CRDs are too big for client-side apply
