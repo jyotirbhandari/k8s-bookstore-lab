@@ -1186,6 +1186,17 @@ kubectl rollout restart deployment/istio-ingressgateway -n istio-ingress
 ```
 (Plus Vault: unseal after a Colima/cluster restart, see §17.)
 
+**In ambient mode (Stage 3+)** the app pods hold no certificates; ztunnel (per workload), the waypoint and the edge gateway do. Seen 2026-12-01: after a night's sleep none had renewed (waypoint, edge and ztunnel leaf certs still from the previous day, expiring within hours). Daily start:
+```bash
+istioctl ztunnel-config certificates --node bookstore-worker | head     # per-SA leaf certs, NOT AFTER
+istioctl proxy-config secret deploy/api-waypoint -n bookstore
+istioctl proxy-config secret deploy/edge-istio -n istio-ingress
+kubectl rollout restart daemonset/ztunnel -n istio-system
+kubectl rollout restart deployment/api-waypoint -n bookstore
+kubectl rollout restart deployment/edge-istio -n istio-ingress
+```
+Expect ~10 s of 503s: restarting ztunnel drops open connections; the api exits when its Mongo connection breaks (known start-up/resilience gap) and restarts once.
+
 ### 21.2 Automatic analysis and rollback
 `deploy/overlays/local-istio/analysistemplate-success-rate.yaml`: PromQL success rate of `api` (non-5xx / all, `reporter="source"`, `[1m]`), `successCondition: result[0] >= 0.95`, `initialDelay: 30s`, `interval: 20s`, `failureLimit: 1`. The Rollout runs it as **background analysis** (`strategy.canary.analysis`, `startingStep: 1`, arg `service=api`); steps are timed (`pause: {duration: 1m}`), no human pause.
 
