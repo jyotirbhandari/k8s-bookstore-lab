@@ -1,0 +1,24 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: bookstore2
+networking:
+  disableDefaultCNI: true             # Cilium is installed by hand (Helm)
+  kubeProxyMode: none                 # no kube-proxy: Cilium eBPF handles Services
+  podSubnet: 10.245.0.0/16            # differs from bookstore (10.244/16)
+  serviceSubnet: 10.97.0.0/16         # differs from bookstore (10.96/12)
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 8081                    # http://bookstore.localhost:8081 (80 = old cluster)
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 8444
+    protocol: TCP
+- role: worker
