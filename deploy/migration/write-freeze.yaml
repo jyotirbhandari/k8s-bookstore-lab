@@ -1,0 +1,18 @@
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: write-freeze
+  namespace: bookstore
+spec:
+  targetRefs:                           # enforced by the api waypoint (L7), like api-waypoint
+  - group: ""
+    kind: Service
+    name: api
+  - group: ""
+    kind: Service
+    name: api-canary
+  action: DENY                          # DENY is checked before ALLOW
+  rules:
+  - to:
+    - operation:
+        notMethods: ["GET", "HEAD", "OPTIONS"]   # block every write (POST/PUT/PATCH/DELETE)

@@ -1368,7 +1368,7 @@ Goal: a **new** cluster builds itself from Git. Before this, only the app and Ar
 | Vault `operator init` / `unseal` + loading secrets (`platform/vault/configure.sh`) | Unseal key and passwords must never be in Git |
 
 ### 23.2 Applications and sync waves (`deploy/argocd/apps/`)
-Root creates the Applications in wave order and waits until each wave is Healthy (lower first; same wave = parallel; no annotation = 0).
+Root creates the Applications in wave order (lower first; same wave = parallel; no annotation = 0). ⚠️ By default Argo CD does **not** wait for a child Application to be Healthy (no health check for kind `Application` since Argo CD 1.8): waves order the **creation** only; things that start too early fail and retry. Strict gating needs a `resource.customizations.health.argoproj.io_Application` health check in `argocd-cm` (then Vault's manual unseal becomes the gate for everything after wave -1).
 
 | Wave | Applications | Why this position |
 |---|---|---|
@@ -1458,3 +1458,33 @@ kubectl --context kind-bookstore2 exec -n kube-system ds/cilium -- cilium-dbg st
 Cilium's docs call "keep kube-proxy" the recommended Istio setup; full replacement with the two settings above is the supported alternative (chosen here). Istio also notes: with Cilium, a default-deny policy can block kubelet probes SNAT-ed from `169.254.7.127`; the fix is a `CiliumClusterwideNetworkPolicy` (`allow-ambient-hostprobes`).
 
 Healthy status: `KubeProxyReplacement: True`, `CNI Config file: … 05-cilium.conflist`, `IPAM … 10.245.0.0/24`, `Routing: Tunnel [vxlan]`, `Masquerading: IPTables`, `Hubble: Ok`, `Cluster health: 2/2 reachable`. Image pull on first install takes a few minutes per node (`Init:0/6`, `PodInitializing`).
+
+### 24.4 Bootstrap from Git (what really happened on the first run)
+```bash
+helm install argocd argo/argo-cd --version 10.20.0 -n argocd --create-namespace --kube-context kind-bookstore2 -f platform/argocd/values.yaml --wait
+kubectl --context kind-bookstore2 apply -f deploy/argocd/root.yaml     # before Argo CD: "no matches for kind Application"
+```
+| Symptom | Cause | Fix |
+|---|---|---|
+| All `istio-system` apps OutOfSync / ztunnel Missing | On the old cluster `helm --create-namespace` had created `istio-system`; the Applications had no `CreateNamespace=true` | Added to istio-base, istiod, istio-cni, ztunnel |
+| istio-base stayed OutOfSync on `ServiceAccount/istio-reader-service-account` | Its first sync ran before the namespace existed: cluster-scoped CRDs succeeded, the one namespaced object failed, no retry | Manual sync once; better: a `retry` block in `syncPolicy` |
+| bookstore `Degraded` → pods `CreateContainerConfigError` | New Vault is uninitialised → ESO can't create the Secrets | Init + unseal (new keys!), `configure.sh`, load secrets (below); pods start by themselves |
+| bookstore `Progressing` | PVC `pg-backups` Pending (`WaitForFirstConsumer`) until the first backup Job | Harmless; run a backup |
+
+Vault on the new cluster (own keys, own file; never overwrite the old `vault-init.json`):
+```bash
+kubectl --context kind-bookstore2 exec -n vault vault-0 -- vault operator init -key-shares=1 -key-threshold=1 -format=json > ~/k8s-bookstore-lab-backups/vault-init-bookstore2.json
+chmod 600 ~/k8s-bookstore-lab-backups/vault-init-bookstore2.json
+# unseal + vault login as in §17.2/17.3 with --context kind-bookstore2
+kubectl config use-context kind-bookstore2        # configure.sh uses the current context
+./platform/vault/configure.sh
+# same passwords as the old cluster (the restored databases expect them), piped, never printed:
+kubectl --context kind-bookstore get secret postgres-credentials -n bookstore -o json | jq '.data | map_values(@base64d)' \
+  | kubectl --context kind-bookstore2 exec -i -n vault vault-0 -- vault kv put -mount=secret bookstore/postgres -
+kubectl --context kind-bookstore get secret mongo-credentials -n bookstore -o json | jq '.data | map_values(@base64d)' \
+  | kubectl --context kind-bookstore2 exec -i -n vault vault-0 -- vault kv put -mount=secret bookstore/mongo -
+```
+Result: whole path works on Cilium without kube-proxy (`curl http://bookstore.localhost:8081/api/books` → `relation "books" does not exist` = Postgres answered, DB empty); pods `HBONE` (started after ztunnel), waypoint `TCP` (normal). Kubelet probes from `169.254.7.127` passed without an extra Cilium policy. Plugins take `--context` **after** the plugin name: `kubectl argo rollouts get rollout api -n bookstore --context kind-bookstore2`.
+
+### 24.5 Data migration
+1. **Write freeze on the old cluster only** (`deploy/migration/write-freeze.yaml`, not in any kustomization, applied by hand with `--context kind-bookstore`): an Istio `DENY` policy on the api waypoint for every method except GET/HEAD/OPTIONS. Result: POST 201 → **403** (waypoint), GET 200. Both clusters follow the same Git branch, so a cluster-specific temporary change can't go through Git; Argo CD ignores objects it doesn't track. (Istio warns that HTTP-only DENY rules also hit plain-TCP ports in scope; add `ports` to be explicit.)
