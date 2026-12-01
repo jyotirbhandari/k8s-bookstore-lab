@@ -14,5 +14,8 @@ spec:
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false
     syncOptions:
     - ServerSideApply=true                  # CRDs are too big for client-side apply

@@ -26,6 +26,9 @@ spec:
     - .webhooks[]?.clientConfig.caBundle    # istiod injects its CA at runtime
     - .webhooks[]?.failurePolicy            # istiod switches Ignore → Fail when ready
   syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false
     syncOptions:
     - ServerSideApply=true
     - RespectIgnoreDifferences=true         # don't overwrite istiod's runtime values on sync

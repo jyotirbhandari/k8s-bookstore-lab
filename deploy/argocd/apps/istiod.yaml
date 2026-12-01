@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: istiod
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"      # after the CRDs, before gateways and apps
+spec:
+  project: platform
+  sources:                                  # multi-source: chart from Istio + values from our repo
+  - repoURL: https://blob.istio.io/istio-release/charts
+    chart: istiod
+    targetRevision: 1.32.0                  # SAME as installed
+    helm:
+      releaseName: istiod
+      valueFiles:
+      - $values/platform/istio/istiod-values.yaml
+  - repoURL: https://github.com/jyotirbhandari/k8s-bookstore-lab.git
+    targetRevision: main
+    ref: values                             # "$values" = this repo
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: istio-system
+  ignoreDifferences:
+  - group: admissionregistration.k8s.io
+    kind: MutatingWebhookConfiguration
+    name: istio-sidecar-injector
+    jqPathExpressions:
+    - .webhooks[]?.clientConfig.caBundle    # istiod injects its CA at runtime
+  - group: admissionregistration.k8s.io
+    kind: ValidatingWebhookConfiguration
+    name: istio-validator-istio-system
+    jqPathExpressions:
+    - .webhooks[]?.clientConfig.caBundle
+    - .webhooks[]?.failurePolicy
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true
+    - RespectIgnoreDifferences=true
