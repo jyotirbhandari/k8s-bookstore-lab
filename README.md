@@ -1391,3 +1391,16 @@ Results: no pod restarted except `edge-istio` (once: Istio copies the Gateway's 
 
 ### 23.5 Vault sealing in one paragraph
 Vault keeps its master key only in RAM; every vault-0 restart = **sealed** until someone unseals with the unseal key (ours: `~/k8s-bookstore-lab-backups/vault-init.json`, never in Git). Sealed Vault does not break a running app: the Kubernetes Secrets are ESO's copies; ESO just shows `SecretSyncedError` at the next refresh. A **fresh** cluster has no copies → DB/API pods `CreateContainerConfigError` until Vault is initialised, unsealed and loaded. Production: KMS auto-unseal (e.g. `seal "awskms"`) + 3-node Raft HA, or a managed store (AWS Secrets Manager) behind the same ESO with a different ClusterSecretStore provider.
+
+### 23.6 Benchmark baseline before Cilium (`benchmarks/`)
+`benchmarks/run.sh <label>` (from the repo root) runs the same 7 checks on any cluster variant; raw output goes to `benchmarks/results/` (gitignored). `benchmarks/fortio.yaml` = load-generator pod in namespace `bench` (not in Argo CD), calling the edge gateway from inside the cluster: edge → nginx → waypoint → api → postgres. Fair comparison: same Colima CPUs, only one cluster running, run twice.
+
+| Metric | Calico + kube-proxy + Istio ambient (2026-12-01) | Cilium + Istio ambient |
+|---|---|---|
+| Colima | 6 CPU / 8 GiB, 2 kind nodes, k8s 1.37.0 | |
+| Mac → site, 200 sequential (avg / p50 / p95 / p99) | 4.4 / 4.0 / 7.5 / 10.7 ms | |
+| In-cluster 50 req/s, 60 s (p50 / p90 / p99) | 3.6 / 5.9 / 12.3 ms, 100 % 200 | |
+| Max throughput, 8 conns, 30 s | 644 req/s (p50 2.8 ms, p99 94 ms), HPA 1 → 2 | |
+| Packet-rule lines per node (iptables / nft) | control-plane 542 / 980, worker 1725 / 2645 | |
+| Networking agents (CPU / RAM) | calico-node 2 × (25m / ~100 Mi) + kube-controllers 97 Mi + apiserver 2 × ~55 Mi + goldmane 39 Mi + tigera-operator 115 Mi; plus kube-proxy | |
+| Pod start (create → Ready, image cached) | 0.66–0.74 s | |
