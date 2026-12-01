@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"      # create the project BEFORE the apps that use it
+spec:
+  description: Cluster platform (Gateway API, Istio ambient, Vault, ESO, observability, Rollouts)
+  sourceRepos:                              # only these sources may be deployed
+  - https://github.com/jyotirbhandari/k8s-bookstore-lab.git   # our values files and manifests
+  - https://blob.istio.io/istio-release/charts                # Istio charts
+  - https://argoproj.github.io/argo-helm                      # Argo Rollouts
+  - https://helm.releases.hashicorp.com                       # Vault
+  - https://charts.external-secrets.io                        # External Secrets Operator
+  - https://kubernetes-sigs.github.io/metrics-server/         # metrics-server
+  destinations:
+  - server: https://kubernetes.default.svc
+    namespace: '*'                          # platform components live in many namespaces
+  clusterResourceWhitelist:                 # CRDs, ClusterRoles, webhooks, GatewayClasses…
+  - group: '*'
+    kind: '*'
