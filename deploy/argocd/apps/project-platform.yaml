@@ -4,7 +4,7 @@ metadata:
   name: platform
   namespace: argocd
   annotations:
-    argocd.argoproj.io/sync-wave: "-1"      # create the project BEFORE the apps that use it
+    argocd.argoproj.io/sync-wave: "-3"      # before ALL apps that use it (incl. wave -2)
 spec:
   description: Cluster platform (Gateway API, Istio ambient, Vault, ESO, observability, Rollouts)
   sourceRepos:                              # only these sources may be deployed
