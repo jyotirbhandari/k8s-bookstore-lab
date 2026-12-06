@@ -1,0 +1,9 @@
+apiVersion: platform.bookstore.lab/v1alpha1
+kind: Database
+metadata:
+  name: orders-db
+  namespace: xp-test
+spec:
+  size: small
+  version: "18"
+  credentialsSecret: orders-db-credentials

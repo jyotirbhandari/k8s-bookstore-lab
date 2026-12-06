@@ -1,0 +1,112 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: database-local
+  labels:
+    provider: local
+spec:
+  compositeTypeRef:
+    apiVersion: platform.bookstore.lab/v1alpha1
+    kind: Database
+  mode: Pipeline
+  pipeline:
+  - step: render-postgres
+    functionRef:
+      name: function-go-templating
+    input:
+      apiVersion: gotemplating.fn.crossplane.io/v1beta1
+      kind: GoTemplate
+      source: Inline
+      inline:
+        template: |
+          {{- $xr := .observed.composite.resource }}
+          {{- $name := $xr.metadata.name }}
+          {{- $ns := $xr.metadata.namespace }}
+          {{- $disk := "1Gi" }}
+          {{- $memory := "256Mi" }}
+          {{- if eq $xr.spec.size "medium" }}
+          {{- $disk = "5Gi" }}
+          {{- $memory = "512Mi" }}
+          {{- end }}
+          {{- $sts := getComposedResource . "postgres" }}
+          {{- $readyReplicas := 0 }}
+          {{- if $sts }}
+          {{- $readyReplicas = dig "status" "readyReplicas" 0 $sts }}
+          {{- end }}
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: {{ $name }}
+            annotations:
+              gotemplating.fn.crossplane.io/composition-resource-name: service
+              gotemplating.fn.crossplane.io/ready: "True"
+          spec:
+            clusterIP: None
+            selector:
+              app.kubernetes.io/name: {{ $name }}
+            ports:
+            - name: postgres
+              port: 5432
+              targetPort: 5432
+          ---
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: {{ $name }}
+            annotations:
+              gotemplating.fn.crossplane.io/composition-resource-name: postgres
+              gotemplating.fn.crossplane.io/ready: {{ if ge (int $readyReplicas) 1 }}"True"{{ else }}"False"{{ end }}
+          spec:
+            serviceName: {{ $name }}
+            replicas: 1
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: {{ $name }}
+            template:
+              metadata:
+                labels:
+                  app.kubernetes.io/name: {{ $name }}
+              spec:
+                containers:
+                - name: postgres
+                  image: postgres:{{ $xr.spec.version }}-alpine
+                  ports:
+                  - containerPort: 5432
+                  env:
+                  - name: POSTGRES_USER
+                    valueFrom:
+                      secretKeyRef:
+                        name: {{ $xr.spec.credentialsSecret }}
+                        key: username
+                  - name: POSTGRES_PASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: {{ $xr.spec.credentialsSecret }}
+                        key: password
+                  readinessProbe:
+                    exec:
+                      command: ["pg_isready", "-h", "127.0.0.1"]
+                    periodSeconds: 5
+                  resources:
+                    requests:
+                      cpu: 100m
+                      memory: {{ $memory }}
+                    limits:
+                      memory: {{ $memory }}
+                  volumeMounts:
+                  - name: data
+                    mountPath: /var/lib/postgresql
+            volumeClaimTemplates:
+            - metadata:
+                name: data
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                resources:
+                  requests:
+                    storage: {{ $disk }}
+          ---
+          apiVersion: platform.bookstore.lab/v1alpha1
+          kind: Database
+          status:
+            endpoint: {{ $name }}.{{ $ns }}.svc.cluster.local:5432

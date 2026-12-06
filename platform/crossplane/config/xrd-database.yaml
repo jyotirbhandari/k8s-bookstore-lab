@@ -1,0 +1,44 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: databases.platform.bookstore.lab
+spec:
+  scope: Namespaced
+  group: platform.bookstore.lab
+  names:
+    kind: Database
+    plural: databases
+  defaultCompositionRef:
+    name: database-local
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              size:
+                type: string
+                enum: ["small", "medium"]
+                default: small
+                description: small = 1Gi disk / 256Mi memory, medium = 5Gi / 512Mi
+              version:
+                type: string
+                enum: ["17", "18"]
+                default: "18"
+                description: PostgreSQL major version
+              credentialsSecret:
+                type: string
+                description: Existing Secret in the same namespace with keys "username" and "password"
+            required:
+            - credentialsSecret
+          status:
+            type: object
+            properties:
+              endpoint:
+                type: string
+                description: host:port the application connects to
