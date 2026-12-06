@@ -1,0 +1,8 @@
+# Composition functions = the "cooks" that run each pipeline step.
+# Crossplane pulls the package itself (not Argo CD) and runs it as a pod.
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-go-templating
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-go-templating:v0.13.3

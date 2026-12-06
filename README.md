@@ -535,6 +535,7 @@ Real problems we hit while building this, and how we found them.
 | Ingress gateway restart hangs: new pod `Pending` forever, old pod keeps running (found 161 min later) | Gateway uses hostPort 80/443 on the only `ingress-ready` node; a default rolling update starts the new pod first, but the ports are still held by the old one. No error, just Pending | `kubectl get pods -n istio-ingress -o wide` | `strategy.rollingUpdate: {maxSurge: 0, maxUnavailable: 1}` in `platform/istio/ingress-gateway/deployment.yaml` (old pod stops first, short gap) |
 | Whole site 503 right after `helm upgrade istiod` with `profile: ambient`; gateway log `URX,UC upstream_reset_before_response_started{connection_termination}`, nothing in nginx's sidecar log; api→DB still fine | The (26h-old, stuck) gateway proxy started before the profile change; the new istiod sent it an nginx endpoint without `tlsMode: istio` → the gateway sent plain text → nginx STRICT cut it. Best explanation (proxy bootstrap metadata vs new control-plane config), not fully proven | `istioctl proxy-config endpoint <gw-pod> -n istio-ingress --cluster "outbound\|8080\|\|nginx.bookstore.svc.cluster.local" -o json \| grep tlsMode` (missing) | Restart the gateway (fresh proxy from the new istiod) → 200. Rule: after changing istiod's profile/mesh config, restart the proxies |
 | `istio-cni-node` CrashLoopBackOff on one node, exits after 1s; log `couldn't initialize inotify: too many open files` | All kind nodes share the Colima VM kernel; `fs.inotify.max_user_instances` is 128 and the control-plane node runs the most file watchers | `docker exec bookstore-control-plane sh -c 'crictl logs --tail 40 $(crictl ps -a --name install-cni -q \| head -1)'`; `colima ssh -- sysctl fs.inotify.max_user_instances` | `colima ssh -- sudo sysctl -w fs.inotify.max_user_instances=512`, delete the pod; persist via `provision: [{mode: system, script: sysctl -w fs.inotify.max_user_instances=512}]` in `~/.colima/default/colima.yaml`. A Helm `--wait` interrupted with Ctrl+C leaves the release `failed` → `helm upgrade` with the same values |
+| Mac slept for days: site 503, Argo CD `bookstore` **Degraded**, `pg-backup` Job Failed with `pg_dump: … server closed the connection unexpectedly` | Ambient certificates (ztunnel/waypoint/edge, 24h) expired. The TCP connection opens and ztunnel then cuts it (mTLS fails). Argo CD marks the app Degraded because the CronJob's **last Job** failed | Postgres pod never restarted; error is "closed", not "refused" (server down) or a timeout (NetworkPolicy) | §21.1 restarts (ztunnel, api-waypoint, edge-istio), then `kubectl create job pg-backup-manual-<date> --from=cronjob/pg-backup` and delete the failed Job → Healthy at once |
 | After `colima stop/start`: whole site 503, edge log `10.244.x.x:15008 … Connection refused`, api CrashLoop, pg-backup Error | Node restart starts app pods, istio-cni and ztunnel simultaneously; pods created before istio-cni/ztunnel were ready get no in-pod ztunnel listener (not enrolled in ambient) | `istioctl ztunnel-config workloads --node bookstore-worker` → protocol `TCP` instead of `HBONE` | Recreate the bookstore pods once istio-cni/ztunnel are Running (§21.1) |
 | `colima start`: `config load failed … did not find expected key` / `mapping key "provision" already defined`, then `Resize instance colima's disk from 100GiB to 60GiB … Shrinking is currently unavailable` | A YAML error makes Colima **rewrite `~/.colima/default/colima.yaml` with defaults**; for an existing VM Colima also keeps a saved copy `~/.colima/_lima/colima/colima.yaml` whose `disk: 60` was smaller than the real 100 GiB disk | `python3 -c "import yaml; yaml.safe_load(open('$HOME/.colima/default/colima.yaml'))"`; `grep ^disk ~/.colima/_lima/colima/colima.yaml`; `ls -l ~/.colima/_lima/colima/diffdisk` | Edit with exact commands (perl replace of `provision: []`), validate with python, fix `disk` in the saved copy, `colima start --cpu 6 --memory 11 --disk 100`. Disks only grow |
 | First Argo CD sync of `platform/istio/edge-gateway` (adopting the hand-applied Gateway) restarted `edge-istio` (new pod hash) although the DIFF showed only the tracking annotation | Istio copies the **Gateway's** labels/annotations into the Deployment and pod template it generates; the new `argocd.argoproj.io/tracking-id` annotation changed the pod template. Argo CD does not adopt the generated Deployment (the id names the Gateway), so it is a one-time effect | `kubectl get deploy edge-istio -n istio-ingress -o jsonpath='{.spec.template.metadata.annotations}'` shows the tracking-id; the app's resource list has only Namespace/ConfigMap/Gateway | Expect a few seconds of downtime (maxSurge 0) on first adoption; on a fresh cluster the Gateway is born with the annotation, so no restart |
@@ -636,6 +637,13 @@ Real problems we hit while building this, and how we found them.
   - [x] 4f LB container in front, cut-over (~1–3 s gap), writes on the new cluster, Cilium benchmark
   - [x] 4g Hubble vs Kiali (NetworkPolicy drop vs ztunnel AuthZ), old cluster deleted
   - [ ] Optional: health-gated waves + `retry` in Applications, CiliumNetworkPolicy (L7/DNS) demo, restrict 15008 by source
+- [ ] Stage 5: **Crossplane** with the official AWS Emulator as the "cloud" (§25)
+  - [x] 5a Crossplane 2.5.0 via Argo CD (wave -1, `defaultActivations: []`); platform AppProject moved to wave -3
+  - [ ] 5b XRD `Database` + Composition → in-cluster Postgres (functions, no AWS)
+  - [ ] 5c AWS Emulator on the kind network + feasibility from a pod
+  - [ ] 5d AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource
+  - [ ] 5e second Composition → RDS (managed password) + ESO `aws` store
+  - [ ] 5f drift / deletionPolicy / emulator-restart demos
 - [ ] Next (JD gaps): Loki + OpenTelemetry tracing + SLO alerting; Trivy/cosign/Kyverno/kube-bench; Terraform + Ansible; multi-cluster mesh; cluster ops (PDBs, quotas/RBAC, upgrades); Kafka (Strimzi)
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
 - [x] Dedicated ServiceAccount per component (`api`, `nginx`, `postgres`, `mongo`, `db-migrate`, `pg-backup`) + `automountServiceAccountToken: false`
@@ -1540,3 +1548,28 @@ Rebuild `bookstore2` from zero (tag `stage4-cilium`):
 | Argo CD + root app | chicken and egg |
 | Vault init/unseal + secret values | keys and passwords never in Git |
 | Data restore | data isn't configuration |
+
+---
+
+## 25. Stage 5: Crossplane (infrastructure as Kubernetes objects)
+
+**Idea:** Argo CD keeps the *objects in the cluster* equal to Git; Crossplane turns certain objects into *real infrastructure* (RDS, secrets, …) and keeps reconciling them. Two loops: Git → cluster (Argo CD), cluster → cloud (Crossplane). The "cloud" here is AWS's official local **AWS Emulator** (free, CC0).
+
+### 25.1 AWS Emulator fidelity check (before trusting it)
+Built locally from AWS's Dockerfile (aarch64 RPM; v1.0.1046, 2026-12-04), run with `--telemetry off`, port 9297 + endpoint port range 9298–9317, `~/.aws/emulator` mounted.
+
+| Test | Result |
+|---|---|
+| STS, Secrets Manager | ✅ real ARN format (account `000000000000`, 6-char suffix) |
+| `rds create-db-instance --manage-master-user-password` | ✅ `rds!db-…` secret created; `available` within seconds (**no realistic timing**); endpoint `127.0.0.1:9298` |
+| `psql` to that endpoint | ✅ Postgres wire protocol + password check |
+| Real Postgres behaviour | ❌ `version()` is a literal, `pg_backend_pid()=2`, **`serial` IDs NULL** (PK allows NULL), `numeric*2` → `79.8`, booleans → `1` (looks SQLite-like); UNIQUE and ROLLBACK do work |
+
+**Conclusion:** use the emulator for the **AWS control plane** (create RDS/secrets, IAM wiring, Crossplane/Terraform/ESO flows) and a **real Postgres container** for data/SQL tests, plus a short real-AWS test for timing/IAM/networking.
+
+### 25.2 Crossplane core (5a)
+- App `deploy/argocd/apps/crossplane.yaml`: chart `crossplane` **2.5.0** (`https://charts.crossplane.io/stable`), wave -1, project `platform` (repo added to `sourceRepos`), `CreateNamespace`, ServerSideApply, `prune: false`. Values `platform/crossplane/values.yaml`.
+- **The chart has no CRDs:** Crossplane's init container installs its 21 CRDs at start-up (68 → 89): `pkg.*` (package manager: providers, functions, revisions, runtime configs), `apiextensions.*` (XRD, Composition, **MRD/MRAP** activation), `ops.*` (Operations/Cron/Watch – v2 day-2 pipelines), `protection.*` (Usages – block deletes while in use).
+- `provider.defaultActivations: []`: the default `["*"]` makes the init container create a **runtime** MRAP that activates every resource type of every provider (CRD explosion, not in Git). We activate only what we use with our own MRAP in Git (5d). Check: `kubectl get managedresourceactivationpolicies,managedresourcedefinitions` → none.
+- Lesson: the `platform` AppProject was in the **same wave** as its apps → `InvalidSpecError: repo … not permitted in project` until a refresh. Moved the project to wave **-3** (before the wave -2 apps too).
+

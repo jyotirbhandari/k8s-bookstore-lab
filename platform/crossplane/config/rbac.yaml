@@ -1,0 +1,16 @@
+# Crossplane v2 can compose plain Kubernetes objects, but only kinds it is
+# allowed to manage. This ClusterRole is merged into Crossplane's own role
+# through the aggregation label (checked in chart 2.5.0).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crossplane-compose-postgres
+  labels:
+    rbac.crossplane.io/aggregate-to-crossplane: "true"
+rules:
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
