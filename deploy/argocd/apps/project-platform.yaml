@@ -14,6 +14,7 @@ spec:
   - https://helm.releases.hashicorp.com                       # Vault
   - https://charts.external-secrets.io                        # External Secrets Operator
   - https://kubernetes-sigs.github.io/metrics-server/         # metrics-server
+  - https://charts.crossplane.io/stable                       # Crossplane
   destinations:
   - server: https://kubernetes.default.svc
     namespace: '*'                          # platform components live in many namespaces

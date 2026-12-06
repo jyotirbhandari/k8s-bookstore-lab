@@ -1,0 +1,7 @@
+# Crossplane 2.5.0 values (chart: https://charts.crossplane.io/stable)
+provider:
+  # Default ["*"] = the init container creates a runtime MRAP that activates
+  # EVERY managed resource type of every provider (CRD explosion, not in Git).
+  # [] = nothing active by default; we activate only what we use with our own
+  # ManagedResourceActivationPolicy in Git (step 5d).
+  defaultActivations: []
