@@ -1198,25 +1198,28 @@ kubectl argo rollouts abort api -n bookstore        # back to 100% stable
 - Gotcha: after `git mv`, `git commit` without `git add` commits only the rename. Run `git status` before every commit.
 
 ### 21.1 Daily start after the Mac slept (Istio certificates)
-Workload certificates live 24h and are renewed by each sidecar's agent. A suspended laptop can delay renewal past expiry (seen 2026-11-30: mongo-0 expired → all new api↔mongo connections failed with `certificate has expired`). After a long sleep:
+**Current cluster (`kind-bookstore2`, Istio ambient) — use this block.** In ambient mode the app pods hold no certificates; ztunnel, the waypoint and the edge gateway do (24h leaf certs). Their renewal timers don't advance while the Mac sleeps, but expiry is wall-clock time. Symptoms: site 503, `pg-backup` Job Failed (`server closed the connection unexpectedly`), Argo CD `bookstore` Degraded. Daily start:
 ```bash
-kubectl get pods -A --sort-by=.metadata.creationTimestamp | head          # oldest pods first
-istioctl proxy-config secret mongo-0 -n bookstore                          # check NOT AFTER
+curl -s -o /dev/null -w '%{http_code}\n' http://bookstore.localhost/api/books
+kubectl --context kind-bookstore2 -n istio-system rollout restart daemonset/ztunnel
+kubectl --context kind-bookstore2 -n bookstore rollout restart deployment/api-waypoint
+kubectl --context kind-bookstore2 -n istio-ingress rollout restart deployment/edge-istio
+kubectl --context kind-bookstore2 -n istio-system rollout status daemonset/ztunnel
+```
+Expect ~10 s of 503s: restarting ztunnel drops open connections; the api exits when its Mongo connection breaks (known start-up/resilience gap) and restarts once. If last night's backup failed: `kubectl --context kind-bookstore2 -n bookstore create job pg-backup-manual-$(date +%Y%m%d) --from=cronjob/pg-backup`, then delete the failed Job.
+Optional evidence before restarting (`istioctl` takes `--context` too):
+```bash
+istioctl --context kind-bookstore2 ztunnel-config certificates --node bookstore2-worker | head
+istioctl --context kind-bookstore2 proxy-config secret deploy/api-waypoint -n bookstore
+istioctl --context kind-bookstore2 proxy-config secret deploy/edge-istio -n istio-ingress
+```
+
+**Historical: Stage 2 sidecar mode only (old cluster, deleted).** There each pod's sidecar held the certificate (seen 2026-11-30: mongo-0 expired → `certificate has expired`), and the gateway was `istio-ingressgateway`, which no longer exists:
+```bash
 kubectl rollout restart statefulset/mongo statefulset/postgres deployment/nginx -n bookstore
 kubectl rollout restart deployment/istio-ingressgateway -n istio-ingress
 ```
 (Plus Vault: unseal after a Colima/cluster restart, see §17.)
-
-**In ambient mode (Stage 3+)** the app pods hold no certificates; ztunnel (per workload), the waypoint and the edge gateway do. Seen 2026-12-01: after a night's sleep none had renewed (waypoint, edge and ztunnel leaf certs still from the previous day, expiring within hours). Daily start:
-```bash
-istioctl ztunnel-config certificates --node bookstore-worker | head     # per-SA leaf certs, NOT AFTER
-istioctl proxy-config secret deploy/api-waypoint -n bookstore
-istioctl proxy-config secret deploy/edge-istio -n istio-ingress
-kubectl rollout restart daemonset/ztunnel -n istio-system
-kubectl rollout restart deployment/api-waypoint -n bookstore
-kubectl rollout restart deployment/edge-istio -n istio-ingress
-```
-Expect ~10 s of 503s: restarting ztunnel drops open connections; the api exits when its Mongo connection breaks (known start-up/resilience gap) and restarts once.
 
 **After a Colima / node restart (ambient):** all pods come back at the same moment, so app pods can start before istio-cni and ztunnel are ready and are never enrolled. Symptom: 503 everywhere, edge log `"<pod-ip>:15008" … UF,URX … Connection refused`, `istioctl ztunnel-config workloads --node <node>` shows `TCP` instead of `HBONE`. Fix after istio-cni/ztunnel are Running: unseal Vault, then recreate the app pods:
 ```bash
