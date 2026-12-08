@@ -639,11 +639,12 @@ Real problems we hit while building this, and how we found them.
   - [ ] Optional: health-gated waves + `retry` in Applications, CiliumNetworkPolicy (L7/DNS) demo, restrict 15008 by source
 - [ ] Stage 5: **Crossplane** with the official AWS Emulator as the "cloud" (§25)
   - [x] 5a Crossplane 2.5.0 via Argo CD (wave -1, `defaultActivations: []`); platform AppProject moved to wave -3
-  - [ ] 5b XRD `Database` + Composition → in-cluster Postgres (functions, no AWS)
-  - [ ] 5c AWS Emulator on the kind network + feasibility from a pod
-  - [ ] 5d AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource
-  - [ ] 5e second Composition → RDS (managed password) + ESO `aws` store
-  - [ ] 5f drift / deletionPolicy / emulator-restart demos
+  - [x] 5b XRD `Database` (v2, namespaced) + Composition `database-local` → in-cluster Postgres (go-templating); drift self-heal; immutable-field test
+  - [x] 5c AWS Emulator on the kind network (`--auth off`) + `aws-endpoint` HTTP adapter (cert only valid for localhost); signed AWS CLI call from a pod works
+  - [ ] 5d ESO second ClusterSecretStore `aws-secrets-manager` → emulator (Vault stays for the live bookstore)
+  - [ ] 5e AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource
+  - [ ] 5f Composition `database-aws` → RDS (managed password) + composed ExternalSecret
+  - [ ] 5g drift / deletionPolicy Orphan / emulator-restart demos
 - [ ] Next (JD gaps): Loki + OpenTelemetry tracing + SLO alerting; Trivy/cosign/Kyverno/kube-bench; Terraform + Ansible; multi-cluster mesh; cluster ops (PDBs, quotas/RBAC, upgrades); Kafka (Strimzi)
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
 - [x] Dedicated ServiceAccount per component (`api`, `nginx`, `postgres`, `mongo`, `db-migrate`, `pg-backup`) + `automountServiceAccountToken: false`
@@ -1575,4 +1576,55 @@ Built locally from AWS's Dockerfile (aarch64 RPM; v1.0.1046, 2026-12-04), run wi
 - **The chart has no CRDs:** Crossplane's init container installs its 21 CRDs at start-up (68 → 89): `pkg.*` (package manager: providers, functions, revisions, runtime configs), `apiextensions.*` (XRD, Composition, **MRD/MRAP** activation), `ops.*` (Operations/Cron/Watch – v2 day-2 pipelines), `protection.*` (Usages – block deletes while in use).
 - `provider.defaultActivations: []`: the default `["*"]` makes the init container create a **runtime** MRAP that activates every resource type of every provider (CRD explosion, not in Git). We activate only what we use with our own MRAP in Git (5d). Check: `kubectl get managedresourceactivationpolicies,managedresourcedefinitions` → none.
 - Lesson: the `platform` AppProject was in the **same wave** as its apps → `InvalidSpecError: repo … not permitted in project` until a refresh. Moved the project to wave **-3** (before the wave -2 apps too).
+
+### 25.3 Our own API: `Database` → in-cluster Postgres (5b)
+Files (synced by Argo CD app `crossplane-config`, wave 0, `platform/crossplane/config/`):
+
+| File | Role (restaurant) |
+|---|---|
+| `functions.yaml` | `function-go-templating` v0.13.3 — the cook (runs as a pod; Crossplane pulls the package) |
+| `rbac.yaml` | ClusterRole with `rbac.crossplane.io/aggregate-to-crossplane: "true"` → Crossplane may manage StatefulSets/Services |
+| `xrd-database.yaml` | The menu: `Database` (`apiextensions.crossplane.io/v2`, `scope: Namespaced`), `size` small/medium, `version` 17/18, required `credentialsSecret`, `status.endpoint`, `defaultCompositionRef: database-local` |
+| `composition-database-local.yaml` | The recipe: Go template → headless Service + StatefulSet (`postgres:<version>-alpine`, disk at `/var/lib/postgresql` for 17 and 18), readiness via `getComposedResource` (`readyReplicas ≥ 1` → `gotemplating.fn.crossplane.io/ready: "True"`; `function-auto-ready` can't, StatefulSets have no Ready condition), XR status `endpoint` |
+
+The order (`tests/crossplane/orders-db.yaml`, applied by hand in ns `xp-test`; password Secret made with `openssl rand`, never shown) → `READY True` in ~90 s, PVC `data-orders-db-0`, endpoint `orders-db.xp-test.svc.cluster.local:5432`, real PostgreSQL 18.7.
+
+Tools: `crossplane render <xr> <composition> <functions>` = offline "plan" (runs the function in Docker; on Colima first `export DOCKER_HOST=$(docker context inspect colima --format '{{.Endpoints.docker.Host}}')`; render does not apply XRD defaults). `crossplane resource trace database/<name> -n <ns> [-o wide]` (CLI 2.5: no more `beta trace`). CLI installed from `cli.crossplane.io/stable/v2.5.0/bin/darwin_arm64` with sha256 check.
+
+| Experiment | Result |
+|---|---|
+| Delete the composed Service | Recreated by Crossplane within seconds (Argo CD doesn't manage the order) |
+| `kubectl scale --replicas=0` | Reset to 1 within seconds (v2 watches composed resources); pod recreated, data on PVC kept |
+| Order `small` → `medium` | `SYNCED False, READY True, ReconcileError: Unsynced resources: postgres` — `volumeClaimTemplates` are immutable, the whole update is rejected (memory stays 256Mi), running DB unharmed. Design options: immutable `size` via XRD CEL rule, split disk (PVC expansion) from compute, operator-style recreate, or a managed service (RDS) |
+
+Lessons: one owner per object (never order `Database/postgres` into `bookstore`, it would collide with Argo CD's StatefulSet); `18-alpine` is a moving tag (got 18.7) → pin in production; alert on SYNCED False, not only READY.
+
+### 25.4 The emulator on the cluster's network (5c)
+Problem: pods can't use `127.0.0.1:9297` (inside a pod that is the pod itself).
+
+| Layer | Test from a pod | Result |
+|---|---|---|
+| DNS + network | `curl -k https://aws-emulator:9297/__admin/health` | `200 172.18.0.3`: pod DNS → CoreDNS → node → Docker DNS works |
+| TLS | same without `-k` | ❌ the self-signed cert (`CN=rcgen self signed cert`) lists only `localhost`, `127.0.0.1`, `::1`, and it is **regenerated at every start**, so a CA can't be distributed once |
+
+Fix (lab only), the same pattern as `edge-lb`: a plain-HTTP adapter container `aws-endpoint` (nginx, config `platform/aws-emulator/nginx.conf`) forwards to `https://aws-emulator:9297` with `proxy_ssl_verify off`. It uses a variable in `proxy_pass` + `resolver 127.0.0.11`, so a new emulator IP is picked up without a reload. Clients use the endpoint `http://aws-endpoint`.
+
+```bash
+# emulator (image built in ~/tools/aws-emulator, see 25.1); --auth off = no keys file, any signature accepted
+docker run -d --name aws-emulator --restart unless-stopped --network kind \
+  --memory=2g --memory-swap=2g -p 127.0.0.1:9297:9297 -p 127.0.0.1:9298-9317:9298-9317 \
+  -e EMULATOR_LISTENER_PORT_RANGE=9298-9317 -e HOME="$HOME" \
+  -v "$HOME/.aws/emulator:$HOME/.aws/emulator" aws-emulator -p 9297 --auth off --telemetry off
+# adapter (no -p: only the cluster needs it)
+docker create --name aws-endpoint --network kind --restart unless-stopped nginx:1.30.8-alpine
+docker cp platform/aws-emulator/nginx.conf aws-endpoint:/etc/nginx/conf.d/default.conf
+docker start aws-endpoint
+```
+
+| Test from a pod | Result | Why |
+|---|---|---|
+| raw `curl -d 'Action=GetCallerIdentity…'` | `UnknownService … 'aws-emulator'` | Unsigned: the emulator picks the service from the signature scope (`…/sts/aws4_request`), otherwise from the Host name |
+| `amazon/aws-cli:2.43.4` with dummy keys, `AWS_ENDPOINT_URL=http://aws-endpoint`, `sts get-caller-identity` | Account `000000000000` | Real SDKs always sign; `--auth off` only skips the **check** |
+
+nginx's access log shows the caller as `172.18.0.4` (= `bookstore2-worker`): Cilium masquerades pod traffic leaving the cluster to the node IP. Remember: the emulator keeps everything **in memory**, so after a restart (or a Colima restart) all secrets and "RDS instances" are gone.
 
