@@ -1,3 +1,11 @@
 installCRDs: true
 serviceAccount:
   name: external-secrets     # MUST match bound_service_account_names in the Vault role "eso"
+# LAB ONLY (Stage 5d): send ESO's AWS calls to the AWS Emulator via the HTTP adapter.
+# ESO 2.15 has no endpoint field in the store; the controller reads these env vars.
+# Applies to EVERY AWS store in this cluster.
+extraEnv:
+- name: AWS_SECRETSMANAGER_ENDPOINT
+  value: http://aws-endpoint
+- name: AWS_STS_ENDPOINT
+  value: http://aws-endpoint
