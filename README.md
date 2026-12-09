@@ -641,7 +641,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 5a Crossplane 2.5.0 via Argo CD (wave -1, `defaultActivations: []`); platform AppProject moved to wave -3
   - [x] 5b XRD `Database` (v2, namespaced) + Composition `database-local` → in-cluster Postgres (go-templating); drift self-heal; immutable-field test
   - [x] 5c AWS Emulator on the kind network (`--auth off`) + `aws-endpoint` HTTP adapter (cert only valid for localhost); signed AWS CLI call from a pod works
-  - [ ] 5d ESO second ClusterSecretStore `aws-secrets-manager` → emulator (Vault stays for the live bookstore)
+  - [x] 5d ESO second ClusterSecretStore `aws-secrets-manager` → emulator (Vault stays for the live bookstore); ExternalSecret + rotation test
   - [ ] 5e AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource
   - [ ] 5f Composition `database-aws` → RDS (managed password) + composed ExternalSecret
   - [ ] 5g drift / deletionPolicy Orphan / emulator-restart demos
@@ -1627,4 +1627,35 @@ docker start aws-endpoint
 | `amazon/aws-cli:2.43.4` with dummy keys, `AWS_ENDPOINT_URL=http://aws-endpoint`, `sts get-caller-identity` | Account `000000000000` | Real SDKs always sign; `--auth off` only skips the **check** |
 
 nginx's access log shows the caller as `172.18.0.4` (= `bookstore2-worker`): Cilium masquerades pod traffic leaving the cluster to the node IP. Remember: the emulator keeps everything **in memory**, so after a restart (or a Colima restart) all secrets and "RDS instances" are gone.
+
+### 25.5 ESO reads "AWS Secrets Manager" (5d)
+Goal: DB credentials come from Secrets Manager, ESO is the middleman (Vault stays for the live bookstore).
+
+| File / object | Role |
+|---|---|
+| `platform/external-secrets/values.yaml` → `extraEnv` `AWS_SECRETSMANAGER_ENDPOINT` + `AWS_STS_ENDPOINT` = `http://aws-endpoint` | ESO 2.15 has **no endpoint field** in the store (`secretstore_aws_types.go`); the controller reads env vars (`providers/v1/aws/*/resolver.go`). Only the controller pod restarts. Applies to **every** AWS store in the cluster (lab only) |
+| Secret `external-secrets/aws-emulator-creds` (dummy keys `test`, created by command, not in Git) | SDKs always sign; `--auth off` doesn't check. Real AWS: IRSA / EKS Pod Identity (`auth.jwt`), no keys |
+| `platform/external-secrets/cluster-secret-store-aws.yaml` | `ClusterSecretStore aws-secrets-manager` (service `SecretsManager`, region `us-east-1`, `auth.secretRef`). The Argo CD app `cluster-secret-store` now has `directory.include: 'cluster-secret-store*.yaml'` |
+| `tests/eso/orders-db-credentials-aws.yaml` (applied by hand) | ExternalSecret in `xp-test`, `refreshInterval: 1m`, `dataFrom.extract` of JSON secret `xp-test/orders-db` → K8s Secret keys `username` + `password` |
+
+```bash
+# Mac shell for the emulator with --auth off (no keys file any more)
+unset AWS_PROFILE AWS_SESSION_TOKEN AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE
+export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
+export AWS_ENDPOINT_URL=https://127.0.0.1:9297 AWS_CA_BUNDLE="$HOME/.aws/emulator/9297/ca.pem" \
+  AWS_EC2_METADATA_DISABLED=true AWS_DISABLE_HOST_PREFIX_INJECTION=true
+# secret created/rotated with the password generated inside the command (never shown)
+aws secretsmanager create-secret --name xp-test/orders-db \
+  --secret-string "$(jq -nc --arg p "$(openssl rand -base64 24 | tr -d '/+=')" '{username:"orders",password:$p}')" \
+  --query ARN --output text
+```
+
+| Observation | Lesson |
+|---|---|
+| Store `Valid` but **no** call in the `aws-endpoint` log | ESO's AWS `Validate()` only loads the credentials (`Credentials.Retrieve`), no network call. A green store is not an end-to-end test; only a synced ExternalSecret is |
+| ARN ends in `-UHknoN` | 6 random characters: a deleted and recreated secret with the same name gets a new ARN (IAM: `…:secret:name-??????`) |
+| ESO's call in the adapter log: `aws-sdk-go-v2/1.47.8 … api/secretsmanager#1.50.11` | user-agent = which SDK, which service |
+| `put-secret-value` → new version `AWSCURRENT`, old `AWSPREVIOUS` | Secrets Manager keeps versions and staging labels (the basis of rotation) |
+| The K8s Secret fingerprint (`shasum` of `.data.password`) changed only at the next refresh | `refreshInterval` counts from the last sync, it isn't event-driven. Every ExternalSecret = 1 API call per interval (500 × `1m` = 720k calls/day → cost and rate limits; use `1h`) |
+| Pods with the password as an **env var** don't see the rotation | Needs a rollout (Stakater Reloader or a checksum annotation). Mounted Secret volumes update after about a minute (not with `subPath`). The **database's** own password must change too: that is the rotation Lambda's / RDS managed rotation's job, not ESO's |
 
