@@ -1,0 +1,9 @@
+# Stage 5e: AWS RDS provider (Upjet, community build). Pulls in provider-family-aws
+# automatically (owns ProviderConfig/ClusterProviderConfig). Its ~20 RDS kinds arrive
+# as INACTIVE MRDs; mrap.yaml switches on only what we use.
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-rds
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-rds:v2.10.0

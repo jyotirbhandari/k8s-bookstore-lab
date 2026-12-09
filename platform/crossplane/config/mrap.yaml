@@ -1,0 +1,9 @@
+# Stage 5e: our activation policy. Crossplane's default would activate everything ("*");
+# we set defaultActivations: [] (platform/crossplane/values.yaml) and list exact MRD names.
+apiVersion: apiextensions.crossplane.io/v1alpha1
+kind: ManagedResourceActivationPolicy
+metadata:
+  name: bookstore-aws
+spec:
+  activate:
+  - instances.rds.aws.m.upbound.io
