@@ -1,0 +1,25 @@
+# Stage 5e: "which AWS, with which keys" for all namespaced AWS managed resources.
+# Name "default" = used automatically when a resource has no providerConfigRef.
+# LAB ONLY: endpoint = AWS Emulator via the plain-HTTP adapter (README §25.4).
+apiVersion: aws.m.upbound.io/v1beta1
+kind: ClusterProviderConfig
+metadata:
+  name: default
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  credentials:
+    source: Secret
+    secretRef:
+      namespace: crossplane-system
+      name: aws-emulator-creds
+      key: credentials
+  endpoint:
+    url:
+      type: Static
+      static: http://aws-endpoint
+    hostnameImmutable: true
+    services:
+    - rds
+    - sts
+  skip_metadata_api_check: true
