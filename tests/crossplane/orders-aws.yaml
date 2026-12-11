@@ -1,0 +1,14 @@
+# Stage 5f test: the same Database order form, using the AWS recipe.
+# Applied by hand in xp-test.
+apiVersion: platform.bookstore.lab/v1alpha1
+kind: Database
+metadata:
+  name: orders-aws
+  namespace: xp-test
+spec:
+  crossplane:
+    compositionRef:
+      name: database-aws
+  size: small
+  version: "18"
+  credentialsSecret: orders-aws-credentials

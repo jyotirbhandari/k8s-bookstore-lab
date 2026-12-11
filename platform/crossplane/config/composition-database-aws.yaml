@@ -1,0 +1,104 @@
+# Stage 5f: second recipe for a Database order: AWS RDS + ExternalSecret.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: database-aws
+  labels:
+    provider: aws
+spec:
+  compositeTypeRef:
+    apiVersion: platform.bookstore.lab/v1alpha1
+    kind: Database
+  mode: Pipeline
+  pipeline:
+  - step: render-rds
+    functionRef:
+      name: function-go-templating
+    input:
+      apiVersion: gotemplating.fn.crossplane.io/v1beta1
+      kind: GoTemplate
+      source: Inline
+      inline:
+        template: |
+          {{- $xr := .observed.composite.resource }}
+          {{- $name := $xr.metadata.name }}
+          {{- $ns := $xr.metadata.namespace }}
+          {{- $versions := dict "17" "17.9" "18" "18.3" }}
+          {{- $class := "db.t4g.micro" }}
+          {{- $disk := 20 }}
+          {{- if eq $xr.spec.size "medium" }}
+          {{- $class = "db.t4g.small" }}
+          {{- $disk = 50 }}
+          {{- end }}
+          {{- $rdsReady := "False" }}
+          {{- $esReady := "False" }}
+          {{- $endpoint := "" }}
+          {{- $arn := "" }}
+          {{- $rds := getComposedResource . "rds" }}
+          {{- if $rds }}
+          {{- $endpoint = dig "status" "atProvider" "endpoint" "" $rds }}
+          {{- range dig "status" "atProvider" "masterUserSecret" (list) $rds }}
+          {{- $arn = get . "secretArn" }}
+          {{- end }}
+          {{- range dig "status" "conditions" (list) $rds }}
+          {{- if and (eq .type "Ready") (eq .status "True") }}
+          {{- $rdsReady = "True" }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- $es := getComposedResource . "credentials" }}
+          {{- if $es }}
+          {{- range dig "status" "conditions" (list) $es }}
+          {{- if and (eq .type "Ready") (eq .status "True") }}
+          {{- $esReady = "True" }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          ---
+          apiVersion: rds.aws.m.upbound.io/v1beta1
+          kind: Instance
+          metadata:
+            name: {{ $name }}
+            annotations:
+              gotemplating.fn.crossplane.io/composition-resource-name: rds
+              gotemplating.fn.crossplane.io/ready: "{{ $rdsReady }}"
+          spec:
+            forProvider:
+              region: us-east-1
+              identifier: {{ $ns }}-{{ $name }}
+              engine: postgres
+              engineVersion: "{{ get $versions $xr.spec.version }}"
+              instanceClass: {{ $class }}
+              allocatedStorage: {{ $disk }}
+              username: orders
+              manageMasterUserPassword: true
+              skipFinalSnapshot: true
+              publiclyAccessible: false
+          {{- if $arn }}
+          ---
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: {{ $xr.spec.credentialsSecret }}
+            annotations:
+              gotemplating.fn.crossplane.io/composition-resource-name: credentials
+              gotemplating.fn.crossplane.io/ready: "{{ $esReady }}"
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              kind: ClusterSecretStore
+              name: aws-secrets-manager
+            target:
+              name: {{ $xr.spec.credentialsSecret }}
+              creationPolicy: Owner
+            dataFrom:
+            - extract:
+                key: "{{ $arn }}"
+          {{- end }}
+          {{- if $endpoint }}
+          ---
+          apiVersion: platform.bookstore.lab/v1alpha1
+          kind: Database
+          status:
+            endpoint: {{ replace "127.0.0.1" "aws-emulator" $endpoint }}
+          {{- end }}
