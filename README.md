@@ -642,7 +642,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 5b XRD `Database` (v2, namespaced) + Composition `database-local` → in-cluster Postgres (go-templating); drift self-heal; immutable-field test
   - [x] 5c AWS Emulator on the kind network (`--auth off`) + `aws-endpoint` HTTP adapter (cert only valid for localhost); signed AWS CLI call from a pod works
   - [x] 5d ESO second ClusterSecretStore `aws-secrets-manager` → emulator (Vault stays for the live bookstore); ExternalSecret + rotation test
-  - [ ] 5e AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource
+  - [x] 5e AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource (`rds-test`)
   - [ ] 5f Composition `database-aws` → RDS (managed password) + composed ExternalSecret
   - [ ] 5g drift / deletionPolicy Orphan / emulator-restart demos
 - [ ] Next (JD gaps): Loki + OpenTelemetry tracing + SLO alerting; Trivy/cosign/Kyverno/kube-bench; Terraform + Ansible; multi-cluster mesh; cluster ops (PDBs, quotas/RBAC, upgrades); Kafka (Strimzi)
@@ -1658,4 +1658,29 @@ aws secretsmanager create-secret --name xp-test/orders-db \
 | `put-secret-value` → new version `AWSCURRENT`, old `AWSPREVIOUS` | Secrets Manager keeps versions and staging labels (the basis of rotation) |
 | The K8s Secret fingerprint (`shasum` of `.data.password`) changed only at the next refresh | `refreshInterval` counts from the last sync, it isn't event-driven. Every ExternalSecret = 1 API call per interval (500 × `1m` = 720k calls/day → cost and rate limits; use `1h`) |
 | Pods with the password as an **env var** don't see the rotation | Needs a rollout (Stakater Reloader or a checksum annotation). Mounted Secret volumes update after about a minute (not with `subPath`). The **database's** own password must change too: that is the rotation Lambda's / RDS managed rotation's job, not ESO's |
+
+### 25.6 Crossplane creates an RDS instance (5e)
+
+| File / object | Role |
+|---|---|
+| `platform/crossplane/config/provider-aws-rds.yaml` | `provider-aws-rds` v2.10.0 from `xpkg.crossplane.io/crossplane-contrib` (no login). Brings `provider-family-aws` (the `ProviderConfig` kinds) automatically |
+| `platform/crossplane/config/mrap.yaml` | ManagedResourceActivationPolicy: switches on **only** `instances.rds.aws.m.upbound.io` → 1 RDS CRD; all other RDS kinds stay `Inactive` MRDs |
+| Secret `crossplane-system/aws-emulator-creds` (by command, not in Git) | Dummy keys as an AWS credentials file (INI `[default]`), key `credentials` |
+| `platform/crossplane/config/providerconfig-aws.yaml` | `ClusterProviderConfig/default` = used when a resource has no `providerConfigRef`. Static endpoint `http://aws-endpoint`; `services: [rds, sts]` (only listed services are redirected in the Terraform half) |
+| `tests/crossplane/rds-test.yaml` (applied by hand) | One RDS `Instance` in `xp-test`, `manageMasterUserPassword: true` |
+
+```bash
+printf '[default]\naws_access_key_id = test\naws_secret_access_key = test\n' \
+  | kubectl --context kind-bookstore2 -n crossplane-system create secret generic aws-emulator-creds \
+    --from-file=credentials=/dev/stdin
+```
+
+| Observation | Lesson |
+|---|---|
+| Provider image: 238 MB compressed, 232 MB in one layer | Upjet compiles Terraform's AWS provider into the binary |
+| `SYNCED False`: `InvalidParameterCombination: Cannot find version  for postgres` | Keys, endpoint and network were fine (the emulator's RDS API answered 400). Fixed by setting `engineVersion: "18.3"` (quoted: otherwise YAML reads a number). First guess (instance class not offered) was wrong: `describe-orderable-db-instance-options` listed it |
+| Each retry used a new `terraform-<random>` name | Always set `identifier` |
+| `EXTERNAL-NAME db-I71…` although `identifier` is `rds-test` | AWS's permanent resource ID; Crossplane uses it to find the same database on every check |
+| `SYNCED True`, `READY True` in 81 s | `status.atProvider.endpoint` and `status.atProvider.masterUserSecret[0].secretArn` match `aws rds describe-db-instances`: the two values 5f needs |
+| Endpoint is `127.0.0.1:9298` | Emulator only: inside a pod that is the pod itself, so 5f needs a lab override for the host |
 

@@ -1,0 +1,20 @@
+# Stage 5e test: one RDS instance written directly as a managed resource
+# (no XRD/Composition yet). Applied by hand in xp-test.
+apiVersion: rds.aws.m.upbound.io/v1beta1
+kind: Instance
+metadata:
+  name: rds-test
+  namespace: xp-test
+spec:
+  forProvider:
+    region: us-east-1
+    engine: postgres
+    instanceClass: db.t4g.micro
+    allocatedStorage: 20
+    username: orders
+    manageMasterUserPassword: true
+    skipFinalSnapshot: true
+    publiclyAccessible: false
+    identifier: rds-test
+    engineVersion: "18.3"
+
