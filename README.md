@@ -644,7 +644,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 5d ESO second ClusterSecretStore `aws-secrets-manager` → emulator (Vault stays for the live bookstore); ExternalSecret + rotation test
   - [x] 5e AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource (`rds-test`)
   - [x] 5f Composition `database-aws` → RDS (managed password) + composed ExternalSecret; login proven
-  - [ ] 5g drift / deletionPolicy Orphan / emulator-restart demos
+  - [x] 5g drift / deletion without `Delete` permission + adoption / emulator-restart demos → **STAGE 5 COMPLETE**
 - [ ] Next (JD gaps): Loki + OpenTelemetry tracing + SLO alerting; Trivy/cosign/Kyverno/kube-bench; Terraform + Ansible; multi-cluster mesh; cluster ops (PDBs, quotas/RBAC, upgrades); Kafka (Strimzi)
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
 - [x] Dedicated ServiceAccount per component (`api`, `nginx`, `postgres`, `mongo`, `db-migrate`, `pg-backup`) + `automountServiceAccountToken: false`
@@ -1717,4 +1717,25 @@ The secret name `rds!db-…` is random and created by RDS, so the ExternalSecret
 | Login Job prints `PostgreSQL 18.3` | End to end: nobody typed or saw the password |
 
 When is it worth it? A few databases: Terraform. Many teams ordering often: Crossplane. Before production: IAM roles instead of keys, final snapshot + deletion protection, private subnets, Multi-AZ, encryption, backups, and a limited DB user instead of the master user.
+
+### 25.8 Breaking things: drift, deletion, disaster (5g)
+
+| Test | What we did | Result |
+|---|---|---|
+| **Drift** | `aws rds modify-db-instance … --publicly-accessible` behind Crossplane's back | Set back to `false` (event `UpdatedExternalResource`). Nobody tells Crossplane about AWS changes, so it polls (about every 10 min by default); changing an annotation on the object forces a check now. Not a security control: prevent with IAM/SCPs |
+| **Deletion** | `spec.managementPolicies: [Observe, Create, Update, LateInitialize]` (no `Delete`) on `rds-test`, then `kubectl delete` | The Kubernetes object is gone, the database stays in AWS (an orphan: no drift correction, still costs money) |
+| **Adoption** | Re-applied with annotation `crossplane.io/external-name: <DbiResourceId>` | Adopted in 6 s with the same ID = Crossplane's `terraform import` |
+| **Disaster** | `docker restart aws-emulator` (in-memory: everything in "AWS" lost) | Both databases rebuilt with **new** IDs, a new secret ARN, a new password; the whole chain went green by itself |
+
+```bash
+# make Crossplane check AWS now
+kubectl --context kind-bookstore2 -n xp-test annotate instances.rds.aws.m.upbound.io <name> \
+  lab/check-now="$(date +%s)" --overwrite
+```
+
+Lessons:
+- **Green does not mean your data is back.** Crossplane restores the *infrastructure*; the rebuilt database is **empty**. Data needs backups/snapshots and restore tests.
+- The new password arrived without waiting for `refreshInterval: 1h`, because the new ARN changed the ExternalSecret's spec and ESO syncs on a spec change. A normal rotation (same ARN) still waits for the interval.
+- After a rebuild, an `external-name` written in a file is stale: remove or update it before applying again.
+- By default (`managementPolicies: ["*"]`) deleting the order **deletes the database**, and `skipFinalSnapshot: true` means no backup. Lab only.
 
