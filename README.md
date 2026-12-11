@@ -643,7 +643,7 @@ Real problems we hit while building this, and how we found them.
   - [x] 5c AWS Emulator on the kind network (`--auth off`) + `aws-endpoint` HTTP adapter (cert only valid for localhost); signed AWS CLI call from a pod works
   - [x] 5d ESO second ClusterSecretStore `aws-secrets-manager` → emulator (Vault stays for the live bookstore); ExternalSecret + rotation test
   - [x] 5e AWS provider family + ProviderConfig → emulator; own MRAP; first managed resource (`rds-test`)
-  - [ ] 5f Composition `database-aws` → RDS (managed password) + composed ExternalSecret
+  - [x] 5f Composition `database-aws` → RDS (managed password) + composed ExternalSecret; login proven
   - [ ] 5g drift / deletionPolicy Orphan / emulator-restart demos
 - [ ] Next (JD gaps): Loki + OpenTelemetry tracing + SLO alerting; Trivy/cosign/Kyverno/kube-bench; Terraform + Ansible; multi-cluster mesh; cluster ops (PDBs, quotas/RBAC, upgrades); Kafka (Strimzi)
 - [x] Vault (Community Edition 2.0.4, standalone) + External Secrets Operator 2.15.0 on kind: app Secrets now come from Vault
@@ -1683,4 +1683,38 @@ printf '[default]\naws_access_key_id = test\naws_secret_access_key = test\n' \
 | `EXTERNAL-NAME db-I71…` although `identifier` is `rds-test` | AWS's permanent resource ID; Crossplane uses it to find the same database on every check |
 | `SYNCED True`, `READY True` in 81 s | `status.atProvider.endpoint` and `status.atProvider.masterUserSecret[0].secretArn` match `aws rds describe-db-instances`: the two values 5f needs |
 | Endpoint is `127.0.0.1:9298` | Emulator only: inside a pod that is the pod itself, so 5f needs a lab override for the host |
+
+### 25.7 One order → RDS database + password (5f)
+The same `Database` order form now has two recipes. The order picks one with `spec.crossplane.compositionRef.name` (default: `database-local`).
+
+```
+Database order ──► database-local ──► StatefulSet + Service (5b)
+               └─► database-aws   ──► RDS Instance ──(secret ARN)──► ExternalSecret ──► K8s Secret
+```
+
+| File | Role |
+|---|---|
+| `platform/crossplane/config/rbac.yaml` | Adds `externalsecrets` (not `secrets`): Crossplane writes the request, ESO fetches the password, Crossplane never sees it. RDS kinds need no rule: Crossplane's RBAC manager grants provider kinds automatically |
+| `platform/crossplane/config/composition-database-aws.yaml` | The AWS recipe: translates size/version into AWS values, reads the ARN and endpoint back from the Instance status |
+| `tests/crossplane/orders-aws.yaml` | The order (by hand, ns `xp-test`) |
+| `tests/crossplane/orders-aws-login.yaml` | One-off Job: `psql` logs in with the delivered Secret |
+
+How the recipe works in two rounds (the template is re-run whenever something changes):
+
+| Round | Known | Created |
+|---|---|---|
+| 1 | Only the order | RDS `Instance` (`crossplane render` shows this round only) |
+| 2 | Secret ARN + endpoint from the Instance status | `ExternalSecret` (`if $arn`) and `status.endpoint` (`if $endpoint`) |
+
+The secret name `rds!db-…` is random and created by RDS, so the ExternalSecret can't be written in Git in advance.
+
+| Observation | Lesson |
+|---|---|
+| `credentialsSecret` must already exist for `database-local`, but is **created** by `database-aws` | Same field, two meanings: a better API would separate them |
+| Pod → `127.0.0.1:9298` no response; pod → `aws-emulator:9298` accepting connections | Lab-only host `replace` in the recipe; remove for real RDS |
+| `rds-test` on 9298, `orders-aws` on 9299 | The emulator shares one address; real RDS gives each DB its own hostname on 5432 |
+| ExternalSecret shows `SYNCED -` in `crossplane resource trace` | Not a Crossplane resource, so it has no Synced condition |
+| Login Job prints `PostgreSQL 18.3` | End to end: nobody typed or saw the password |
+
+When is it worth it? A few databases: Terraform. Many teams ordering often: Crossplane. Before production: IAM roles instead of keys, final snapshot + deletion protection, private subnets, Multi-AZ, encryption, backups, and a limited DB user instead of the master user.
 

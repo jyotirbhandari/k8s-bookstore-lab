@@ -1,0 +1,33 @@
+# Stage 5f test: log in to the RDS database like an app would.
+# One-off Job, applied by hand in xp-test.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: orders-aws-login
+  namespace: xp-test
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: psql
+        image: postgres:18-alpine
+        command: ["psql", "-c", "select version()"]
+        env:
+        - name: PGHOST
+          value: aws-emulator
+        - name: PGPORT
+          value: "9299"
+        - name: PGDATABASE
+          value: postgres
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              name: orders-aws-credentials
+              key: username
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: orders-aws-credentials
+              key: password
